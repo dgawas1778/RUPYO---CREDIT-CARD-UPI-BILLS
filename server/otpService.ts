@@ -1,6 +1,15 @@
 import crypto from 'node:crypto';
 import type Database from 'better-sqlite3';
 import { generateSecureOtp, hashOtp } from './crypto.ts';
+import {
+  isRedisConfigured,
+  isServerlessRuntime,
+  redisDel,
+  redisGet,
+  redisPipeline,
+  redisSet,
+  redisTtl,
+} from './redisClient.ts';
 
 export type OtpPurpose = 'login' | 'signup' | 'card_control';
 export type OtpAuthMode = 'development' | 'external_adapter';
@@ -13,12 +22,14 @@ export interface OtpDispatchResult {
   resendAfterSeconds: number;
   message: string;
   devOtp?: string;
+  statusCode?: number;
 }
 
 export interface OtpVerificationResult {
   verified: boolean;
   message: string;
   remainingAttempts?: number;
+  statusCode?: number;
 }
 
 export interface OtpDeliveryAdapter {
@@ -28,56 +39,181 @@ export interface OtpDeliveryAdapter {
     otp: string;
     purpose: OtpPurpose;
     otpSessionId: string;
-  }): Promise<{ ok: boolean; exposeDevOtp: boolean; message: string }>;
+  }): Promise<{ ok: boolean; exposeDevOtp: boolean; message: string; statusCode?: number }>;
+}
+
+interface StoredOtpRecord {
+  id: string;
+  mobile: string;
+  purpose: OtpPurpose;
+  otpHash: string;
+  expiresAt: number;
+  attempts: number;
+  maxAttempts: number;
+  consumed: boolean;
+  createdAt: number;
 }
 
 const OTP_TTL_MS = 5 * 60 * 1000; // 5 minutes
+const OTP_TTL_SECONDS = 300;
+const OTP_REDIS_RETENTION_SECONDS = 360; // Keep 60s past expiry so expired check returns exact message
 const RESEND_COOLDOWN_MS = 60 * 1000; // 60 seconds
+const RESEND_COOLDOWN_SECONDS = 60;
 const MAX_OTP_ATTEMPTS = 5;
 
+export function isDemoModeEnabled(): boolean {
+  const demoEnv = (process.env.DEMO_MODE || '').trim().toLowerCase();
+  if (demoEnv === 'true' || demoEnv === '1') {
+    return true;
+  }
+  if (demoEnv === 'false' || demoEnv === '0') {
+    return false;
+  }
+
+  const legacyMode = (process.env.OTP_AUTH_MODE || '').trim().toLowerCase();
+  if (legacyMode === 'external_adapter' || legacyMode === 'production') {
+    return false;
+  }
+
+  const isProdRuntime =
+    process.env.NODE_ENV === 'production' ||
+    process.env.VERCEL === '1' ||
+    process.env.VERCEL_ENV === 'production';
+
+  // Never expose OTPs in production unless DEMO_MODE=true is explicitly set
+  if (isProdRuntime) {
+    return false;
+  }
+
+  return true;
+}
+
 export function getOtpAuthMode(): OtpAuthMode {
-  const configured = (process.env.OTP_AUTH_MODE || '').trim().toLowerCase();
-  if (configured === 'external_adapter' || configured === 'production') {
-    return 'external_adapter';
-  }
-  if (configured === 'development') {
-    return 'development';
-  }
-  return process.env.NODE_ENV === 'production' ? 'external_adapter' : 'development';
+  return isDemoModeEnabled() ? 'development' : 'external_adapter';
 }
 
 const developmentOtpAdapter: OtpDeliveryAdapter = {
   mode: 'development',
   async deliver({ mobile, otp, purpose, otpSessionId }) {
-    console.info(`[RUPYO DEV OTP] mobile=${mobile} purpose=${purpose} session=${otpSessionId} otp=${otp}`);
+    console.info(`[RUPYO DEMO OTP] mobile=${mobile} purpose=${purpose} session=${otpSessionId} otp=${otp}`);
     return {
       ok: true,
       exposeDevOtp: true,
-      message: 'Development verification code generated on server (valid for 5 minutes).',
+      message: 'Verification code generated on server (valid for 5 minutes).',
     };
   },
 };
 
-// Future external SMS/communication gateway integration point
+// Production / external SMS adapter placeholder — never exposes OTP in response
 const externalOtpAdapter: OtpDeliveryAdapter = {
   mode: 'external_adapter',
   async deliver() {
     return {
       ok: false,
       exposeDevOtp: false,
-      message: 'External SMS delivery adapter is not configured in this environment.',
+      statusCode: 503,
+      message:
+        'External SMS provider is not configured in production mode. Set DEMO_MODE=true in environment variables to enable academic demo verification.',
     };
   },
 };
 
 function resolveOtpAdapter(): OtpDeliveryAdapter {
-  return getOtpAuthMode() === 'development' ? developmentOtpAdapter : externalOtpAdapter;
+  return isDemoModeEnabled() ? developmentOtpAdapter : externalOtpAdapter;
+}
+
+function redisSessionKey(otpSessionId: string): string {
+  return `rupyo:otp:session:${otpSessionId}`;
+}
+
+function redisActiveKey(mobile: string, purpose: OtpPurpose): string {
+  return `rupyo:otp:active:${mobile}:${purpose}`;
+}
+
+function redisCooldownKey(mobile: string, purpose: OtpPurpose): string {
+  return `rupyo:otp:cooldown:${mobile}:${purpose}`;
+}
+
+async function createOtpInRedis(record: StoredOtpRecord): Promise<{ cooldownWaitSeconds?: number }> {
+  const cKey = redisCooldownKey(record.mobile, record.purpose);
+  const aKey = redisActiveKey(record.mobile, record.purpose);
+  const sKey = redisSessionKey(record.id);
+
+  const [existingCooldown, previousSessionId] = (await redisPipeline([
+    ['GET', cKey],
+    ['GET', aKey],
+  ])) as [string | null, string | null];
+
+  if (existingCooldown) {
+    const ttl = await redisTtl(cKey);
+    const waitSeconds = ttl > 0 ? ttl : RESEND_COOLDOWN_SECONDS;
+    return { cooldownWaitSeconds: waitSeconds };
+  }
+
+  // Invalidate previously active OTP for this mobile & purpose
+  if (previousSessionId) {
+    const prevRaw = await redisGet(redisSessionKey(previousSessionId));
+    if (prevRaw) {
+      try {
+        const prev = JSON.parse(prevRaw) as StoredOtpRecord;
+        if (!prev.consumed) {
+          prev.consumed = true;
+          await redisSet(redisSessionKey(previousSessionId), JSON.stringify(prev), OTP_REDIS_RETENTION_SECONDS);
+        }
+      } catch {
+        await redisDel(redisSessionKey(previousSessionId));
+      }
+    }
+  }
+
+  await redisPipeline([
+    ['SET', sKey, JSON.stringify(record), 'EX', OTP_REDIS_RETENTION_SECONDS],
+    ['SET', aKey, record.id, 'EX', OTP_TTL_SECONDS],
+    ['SET', cKey, String(record.createdAt), 'EX', RESEND_COOLDOWN_SECONDS],
+  ]);
+
+  return {};
+}
+
+function createOtpInSqlite(db: Database.Database, record: StoredOtpRecord): { cooldownWaitSeconds?: number } {
+  const now = record.createdAt;
+  const latest = db
+    .prepare(
+      `SELECT created_at FROM otp_sessions WHERE mobile = ? AND purpose = ? ORDER BY created_at DESC LIMIT 1`
+    )
+    .get(record.mobile, record.purpose) as { created_at: number } | undefined;
+
+  if (latest && now - latest.created_at < RESEND_COOLDOWN_MS) {
+    const waitSeconds = Math.ceil((RESEND_COOLDOWN_MS - (now - latest.created_at)) / 1000);
+    return { cooldownWaitSeconds: waitSeconds };
+  }
+
+  // Invalidate any previously generated active OTPs for this mobile & purpose
+  db.prepare(`UPDATE otp_sessions SET consumed = 1 WHERE mobile = ? AND purpose = ? AND consumed = 0`).run(
+    record.mobile,
+    record.purpose
+  );
+
+  db.prepare(
+    `INSERT INTO otp_sessions (id, mobile, purpose, otp_hash, expires_at, attempts, max_attempts, consumed, created_at)
+     VALUES (?, ?, ?, ?, ?, 0, ?, 0, ?)`
+  ).run(
+    record.id,
+    record.mobile,
+    record.purpose,
+    record.otpHash,
+    record.expiresAt,
+    record.maxAttempts,
+    record.createdAt
+  );
+
+  return {};
 }
 
 export async function requestOtpSession(
-  db: Database.Database,
   mobile: string,
-  purpose: OtpPurpose
+  purpose: OtpPurpose,
+  db?: Database.Database | null
 ): Promise<OtpDispatchResult> {
   const authMode = getOtpAuthMode();
 
@@ -87,55 +223,74 @@ export async function requestOtpSession(
       authMode,
       expiresInSeconds: 0,
       resendAfterSeconds: 0,
+      statusCode: 400,
       message: 'Enter a valid 10-digit Indian mobile number starting with 6–9.',
     };
   }
 
-  const now = Date.now();
-  const latest = db
-    .prepare(
-      `SELECT created_at FROM otp_sessions WHERE mobile = ? AND purpose = ? ORDER BY created_at DESC LIMIT 1`
-    )
-    .get(mobile, purpose) as { created_at: number } | undefined;
-
-  if (latest && now - latest.created_at < RESEND_COOLDOWN_MS) {
-    const waitSeconds = Math.ceil((RESEND_COOLDOWN_MS - (now - latest.created_at)) / 1000);
-    return {
-      success: false,
-      authMode,
-      expiresInSeconds: 0,
-      resendAfterSeconds: waitSeconds,
-      message: `Please wait ${waitSeconds}s before requesting another OTP.`,
-    };
-  }
-
-  // Invalidate any previously generated active OTPs for this mobile & purpose
-  db.prepare(`UPDATE otp_sessions SET consumed = 1 WHERE mobile = ? AND purpose = ? AND consumed = 0`).run(
-    mobile,
-    purpose
-  );
-
-  const otpSessionId = `otp_${crypto.randomUUID()}`;
-  const otp = generateSecureOtp();
-  const otpHash = hashOtp(otp, otpSessionId);
-  const expiresAt = now + OTP_TTL_MS;
-
-  db.prepare(
-    `INSERT INTO otp_sessions (id, mobile, purpose, otp_hash, expires_at, attempts, max_attempts, consumed, created_at)
-     VALUES (?, ?, ?, ?, ?, 0, ?, 0, ?)`
-  ).run(otpSessionId, mobile, purpose, otpHash, expiresAt, MAX_OTP_ATTEMPTS, now);
-
-  const adapter = resolveOtpAdapter();
-  const delivery = await adapter.deliver({ mobile, otp, purpose, otpSessionId });
-
-  if (!delivery.ok) {
-    db.prepare(`UPDATE otp_sessions SET consumed = 1 WHERE id = ?`).run(otpSessionId);
+  const useRedis = isRedisConfigured();
+  if (!useRedis && isServerlessRuntime()) {
     return {
       success: false,
       authMode,
       expiresInSeconds: 0,
       resendAfterSeconds: 0,
+      statusCode: 503,
+      message:
+        'Persistent OTP storage is not configured for serverless deployment. Add UPSTASH_REDIS_REST_URL & UPSTASH_REDIS_REST_TOKEN (or Vercel KV_REST_API_URL & KV_REST_API_TOKEN) in Environment Variables.',
+    };
+  }
+
+  if (!useRedis && !db) {
+    return {
+      success: false,
+      authMode,
+      expiresInSeconds: 0,
+      resendAfterSeconds: 0,
+      statusCode: 500,
+      message: 'Database connection unavailable for OTP storage.',
+    };
+  }
+
+  const adapter = resolveOtpAdapter();
+  const now = Date.now();
+  const otpSessionId = `otp_${crypto.randomUUID()}`;
+  const otp = generateSecureOtp();
+  const otpHash = hashOtp(otp, otpSessionId);
+
+  const delivery = await adapter.deliver({ mobile, otp, purpose, otpSessionId });
+  if (!delivery.ok) {
+    return {
+      success: false,
+      authMode,
+      expiresInSeconds: 0,
+      resendAfterSeconds: 0,
+      statusCode: delivery.statusCode || 503,
       message: delivery.message,
+    };
+  }
+
+  const record: StoredOtpRecord = {
+    id: otpSessionId,
+    mobile,
+    purpose,
+    otpHash,
+    expiresAt: now + OTP_TTL_MS,
+    attempts: 0,
+    maxAttempts: MAX_OTP_ATTEMPTS,
+    consumed: false,
+    createdAt: now,
+  };
+
+  const storeRes = useRedis ? await createOtpInRedis(record) : createOtpInSqlite(db!, record);
+  if (storeRes.cooldownWaitSeconds && storeRes.cooldownWaitSeconds > 0) {
+    return {
+      success: false,
+      authMode,
+      expiresInSeconds: 0,
+      resendAfterSeconds: storeRes.cooldownWaitSeconds,
+      statusCode: 429,
+      message: `Please wait ${storeRes.cooldownWaitSeconds}s before requesting another OTP.`,
     };
   }
 
@@ -143,32 +298,143 @@ export async function requestOtpSession(
     success: true,
     otpSessionId,
     authMode,
-    expiresInSeconds: 300,
-    resendAfterSeconds: 60,
+    expiresInSeconds: OTP_TTL_SECONDS,
+    resendAfterSeconds: RESEND_COOLDOWN_SECONDS,
+    statusCode: 200,
     message: delivery.message,
-    // Strictly only included in development mode; never sent in production/external_adapter mode
-    ...(delivery.exposeDevOtp ? { devOtp: otp } : {}),
+    // Strictly controlled by DEMO_MODE — never returned in production mode
+    ...(delivery.exposeDevOtp && isDemoModeEnabled() ? { devOtp: otp } : {}),
   };
 }
 
-export function verifyOtpSession(
-  db: Database.Database,
-  params: { otpSessionId: string; mobile: string; purpose: OtpPurpose; otp: string }
-): OtpVerificationResult {
+export async function verifyOtpSession(
+  params: { otpSessionId: string; mobile: string; purpose: OtpPurpose; otp: string },
+  db?: Database.Database | null
+): Promise<OtpVerificationResult> {
   const { otpSessionId, mobile, purpose, otp } = params;
+
+  if (!/^[6-9]\d{9}$/.test(mobile)) {
+    return {
+      verified: false,
+      statusCode: 400,
+      message: 'Enter a valid 10-digit Indian mobile number starting with 6–9.',
+    };
+  }
+
+  if (!otpSessionId || !otpSessionId.startsWith('otp_')) {
+    return {
+      verified: false,
+      statusCode: 400,
+      message: 'Invalid or missing OTP session. Please request a fresh verification code.',
+    };
+  }
+
   if (!/^\d{6}$/.test(otp)) {
-    return { verified: false, message: 'Enter all 6 numeric digits.' };
+    return { verified: false, statusCode: 400, message: 'Enter all 6 numeric digits.' };
+  }
+
+  const useRedis = isRedisConfigured();
+  if (!useRedis && isServerlessRuntime()) {
+    return {
+      verified: false,
+      statusCode: 503,
+      message:
+        'Persistent OTP storage is not configured for serverless deployment. Add UPSTASH_REDIS_REST_URL & UPSTASH_REDIS_REST_TOKEN (or Vercel KV_REST_API_URL & KV_REST_API_TOKEN) in Environment Variables.',
+    };
+  }
+
+  if (useRedis) {
+    const sKey = redisSessionKey(otpSessionId);
+    const raw = await redisGet(sKey);
+    if (!raw) {
+      return { verified: false, statusCode: 400, message: 'No active OTP session found. Request a fresh OTP.' };
+    }
+
+    let row: StoredOtpRecord;
+    try {
+      row = JSON.parse(raw) as StoredOtpRecord;
+    } catch {
+      return { verified: false, statusCode: 400, message: 'Corrupted OTP session. Please request a fresh OTP.' };
+    }
+
+    if (row.mobile !== mobile || row.purpose !== purpose) {
+      return {
+        verified: false,
+        statusCode: 403,
+        message: 'OTP session does not match this mobile number or action.',
+      };
+    }
+
+    if (row.consumed) {
+      return {
+        verified: false,
+        statusCode: 400,
+        message: 'This OTP has already been used or invalidated. Request a new code.',
+      };
+    }
+
+    if (Date.now() > row.expiresAt) {
+      row.consumed = true;
+      await redisSet(sKey, JSON.stringify(row), 60);
+      return { verified: false, statusCode: 400, message: 'OTP expired after 5 minutes. Request a new code.' };
+    }
+
+    if (row.attempts >= row.maxAttempts) {
+      row.consumed = true;
+      await redisSet(sKey, JSON.stringify(row), 60);
+      return {
+        verified: false,
+        statusCode: 400,
+        message: 'Maximum 5 verification attempts exceeded. Request a new OTP.',
+      };
+    }
+
+    const candidateHash = hashOtp(otp, row.id);
+    const aBuf = Buffer.from(candidateHash, 'hex');
+    const bBuf = Buffer.from(row.otpHash, 'hex');
+    const matches = aBuf.length === bBuf.length && crypto.timingSafeEqual(aBuf, bBuf);
+
+    if (!matches) {
+      row.attempts += 1;
+      if (row.attempts >= row.maxAttempts) {
+        row.consumed = true;
+      }
+      const remaining = Math.max(0, row.maxAttempts - row.attempts);
+      await redisSet(sKey, JSON.stringify(row), OTP_REDIS_RETENTION_SECONDS);
+      return {
+        verified: false,
+        statusCode: 400,
+        remainingAttempts: remaining,
+        message:
+          remaining === 0
+            ? 'Incorrect OTP. Maximum 5 attempts reached — please request a new OTP.'
+            : `Incorrect OTP. ${remaining} attempt${remaining === 1 ? '' : 's'} remaining.`,
+      };
+    }
+
+    row.consumed = true;
+    await redisPipeline([
+      ['SET', sKey, JSON.stringify(row), 'EX', 60],
+      ['DEL', redisActiveKey(mobile, purpose)],
+    ]);
+    return { verified: true, statusCode: 200, message: 'OTP verified successfully.' };
+  }
+
+  if (!db) {
+    return { verified: false, statusCode: 500, message: 'Database connection unavailable for OTP verification.' };
   }
 
   const row = db
     .prepare(
-      `SELECT id, otp_hash, expires_at, attempts, max_attempts, consumed
+      `SELECT id, mobile, purpose, otp_hash, expires_at, attempts, max_attempts, consumed
        FROM otp_sessions
-       WHERE id = ? AND mobile = ? AND purpose = ?`
+       WHERE id = ?`
     )
-    .get(otpSessionId, mobile, purpose) as
+    .get(otpSessionId) as
     | {
         id: string;
+        mobile: string;
+        purpose: string;
         otp_hash: string;
         expires_at: number;
         attempts: number;
@@ -178,25 +444,43 @@ export function verifyOtpSession(
     | undefined;
 
   if (!row) {
-    return { verified: false, message: 'No active OTP session found. Request a fresh OTP.' };
+    return { verified: false, statusCode: 400, message: 'No active OTP session found. Request a fresh OTP.' };
+  }
+
+  if (row.mobile !== mobile || row.purpose !== purpose) {
+    return {
+      verified: false,
+      statusCode: 403,
+      message: 'OTP session does not match this mobile number or action.',
+    };
   }
 
   if (row.consumed) {
-    return { verified: false, message: 'This OTP has already been used or invalidated. Request a new code.' };
+    return {
+      verified: false,
+      statusCode: 400,
+      message: 'This OTP has already been used or invalidated. Request a new code.',
+    };
   }
 
   if (Date.now() > row.expires_at) {
     db.prepare(`UPDATE otp_sessions SET consumed = 1 WHERE id = ?`).run(row.id);
-    return { verified: false, message: 'OTP expired after 5 minutes. Request a new code.' };
+    return { verified: false, statusCode: 400, message: 'OTP expired after 5 minutes. Request a new code.' };
   }
 
   if (row.attempts >= row.max_attempts) {
     db.prepare(`UPDATE otp_sessions SET consumed = 1 WHERE id = ?`).run(row.id);
-    return { verified: false, message: 'Maximum 5 verification attempts exceeded. Request a new OTP.' };
+    return {
+      verified: false,
+      statusCode: 400,
+      message: 'Maximum 5 verification attempts exceeded. Request a new OTP.',
+    };
   }
 
   const candidateHash = hashOtp(otp, row.id);
-  const matches = crypto.timingSafeEqual(Buffer.from(candidateHash, 'hex'), Buffer.from(row.otp_hash, 'hex'));
+  const aBuf = Buffer.from(candidateHash, 'hex');
+  const bBuf = Buffer.from(row.otp_hash, 'hex');
+  const matches = aBuf.length === bBuf.length && crypto.timingSafeEqual(aBuf, bBuf);
 
   if (!matches) {
     const nextAttempts = row.attempts + 1;
@@ -205,6 +489,7 @@ export function verifyOtpSession(
     const remaining = Math.max(0, row.max_attempts - nextAttempts);
     return {
       verified: false,
+      statusCode: 400,
       remainingAttempts: remaining,
       message:
         remaining === 0
@@ -215,5 +500,5 @@ export function verifyOtpSession(
 
   // Mark consumed immediately to prevent OTP reuse
   db.prepare(`UPDATE otp_sessions SET consumed = 1 WHERE id = ?`).run(row.id);
-  return { verified: true, message: 'OTP verified successfully.' };
+  return { verified: true, statusCode: 200, message: 'OTP verified successfully.' };
 }

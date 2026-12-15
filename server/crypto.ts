@@ -2,7 +2,12 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-const DATA_DIR = path.resolve(process.cwd(), '.rupyo_data');
+const IS_SERVERLESS = Boolean(
+  process.env.VERCEL === '1' ||
+    process.env.VERCEL_ENV ||
+    process.env.AWS_LAMBDA_FUNCTION_NAME
+);
+const DATA_DIR = IS_SERVERLESS ? '/tmp/.rupyo_data' : path.resolve(process.cwd(), '.rupyo_data');
 const KEY_FILE = path.join(DATA_DIR, '.master.key');
 
 function ensureDataDir(): void {
@@ -16,16 +21,27 @@ function loadOrCreateMasterSecret(): Buffer {
   if (envKey && envKey !== 'REPLACE_WITH_32_BYTE_HEX_OR_SECRET') {
     return crypto.createHash('sha256').update(envKey).digest();
   }
-  ensureDataDir();
-  if (fs.existsSync(KEY_FILE)) {
-    const raw = fs.readFileSync(KEY_FILE, 'utf8').trim();
-    if (raw.length >= 32) {
-      return crypto.createHash('sha256').update(raw).digest();
-    }
+  const sessionSecret = process.env.SESSION_SECRET?.trim();
+  if (IS_SERVERLESS && sessionSecret && sessionSecret !== 'REPLACE_WITH_LONG_RANDOM_SECRET') {
+    return crypto.createHash('sha256').update(`rupyo-master:${sessionSecret}`).digest();
   }
-  const generated = crypto.randomBytes(32).toString('hex');
-  fs.writeFileSync(KEY_FILE, generated, { mode: 0o600 });
-  return crypto.createHash('sha256').update(generated).digest();
+  try {
+    ensureDataDir();
+    if (fs.existsSync(KEY_FILE)) {
+      const raw = fs.readFileSync(KEY_FILE, 'utf8').trim();
+      if (raw.length >= 32) {
+        return crypto.createHash('sha256').update(raw).digest();
+      }
+    }
+    const generated = crypto.randomBytes(32).toString('hex');
+    fs.writeFileSync(KEY_FILE, generated, { mode: 0o600 });
+    return crypto.createHash('sha256').update(generated).digest();
+  } catch {
+    if (sessionSecret && sessionSecret !== 'REPLACE_WITH_LONG_RANDOM_SECRET') {
+      return crypto.createHash('sha256').update(`rupyo-master:${sessionSecret}`).digest();
+    }
+    return crypto.randomBytes(32);
+  }
 }
 
 const MASTER_KEY = loadOrCreateMasterSecret();

@@ -58,7 +58,7 @@ export const authService = {
       const e = err as Error & { payload?: Partial<OtpSendResult> };
       return {
         success: false,
-        authMode: 'development',
+        authMode: e.payload?.authMode ?? 'external_adapter',
         expiresInSeconds: 0,
         resendAfterSeconds: e.payload?.resendAfterSeconds ?? 0,
         message: e.message || 'Unable to generate verification OTP.',

@@ -1,13 +1,19 @@
 import Database from 'better-sqlite3';
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { decryptSensitive, encryptSensitive, hashMpin, maskPanDisplay } from './crypto.ts';
 import { addDaysIso, getTodayIsoDate } from './finance.ts';
+import { isRedisConfigured, isServerlessRuntime, redisPipeline } from './redisClient.ts';
 
-const DATA_DIR = path.resolve(process.cwd(), '.rupyo_data');
+const IS_SERVERLESS = isServerlessRuntime();
+const DATA_DIR = IS_SERVERLESS ? '/tmp/.rupyo_data' : path.resolve(process.cwd(), '.rupyo_data');
 const DB_PATH = path.join(DATA_DIR, 'rupyo.db');
+const REDIS_DB_SNAPSHOT_KEY = 'rupyo:sqlite:snapshot';
+const REDIS_DB_VERSION_KEY = 'rupyo:sqlite:version';
 
 let dbInstance: Database.Database | null = null;
+let loadedSnapshotVersion = '';
 
 export function getDb(): Database.Database {
   if (dbInstance) return dbInstance;
@@ -21,6 +27,71 @@ export function getDb(): Database.Database {
   seedDefaultUserIfNeeded(db);
   dbInstance = db;
   return db;
+}
+
+export async function ensureServerlessDbReady(): Promise<Database.Database> {
+  if (!IS_SERVERLESS || !isRedisConfigured()) {
+    return getDb();
+  }
+
+  try {
+    const [remoteVersion, remoteSnapshot] = (await redisPipeline([
+      ['GET', REDIS_DB_VERSION_KEY],
+      ['GET', REDIS_DB_SNAPSHOT_KEY],
+    ])) as [string | null, string | null];
+
+    if (dbInstance && remoteVersion && remoteVersion === loadedSnapshotVersion) {
+      return dbInstance;
+    }
+
+    if (remoteSnapshot) {
+      const buf = zlib.gunzipSync(Buffer.from(remoteSnapshot, 'base64'));
+      const restored = new Database(buf);
+      restored.pragma('foreign_keys = ON');
+      initializeSchema(restored);
+      seedDefaultUserIfNeeded(restored);
+      if (dbInstance && dbInstance !== restored) {
+        try {
+          dbInstance.close();
+        } catch {
+          // ignore close errors on replaced instance
+        }
+      }
+      dbInstance = restored;
+      loadedSnapshotVersion = remoteVersion || '1';
+      return dbInstance;
+    }
+
+    // First-ever serverless cold boot with empty Redis: initialize fresh in-memory DB & persist
+    const fresh = new Database(':memory:');
+    fresh.pragma('foreign_keys = ON');
+    initializeSchema(fresh);
+    seedDefaultUserIfNeeded(fresh);
+    dbInstance = fresh;
+    await flushServerlessDbSnapshot();
+    return dbInstance;
+  } catch (err) {
+    console.warn('[RUPYO DB] Redis snapshot hydration skipped/fallback:', err instanceof Error ? err.message : err);
+    return getDb();
+  }
+}
+
+export async function flushServerlessDbSnapshot(): Promise<void> {
+  if (!IS_SERVERLESS || !isRedisConfigured() || !dbInstance) {
+    return;
+  }
+  try {
+    const rawBuf = dbInstance.serialize();
+    const compressedB64 = zlib.gzipSync(rawBuf).toString('base64');
+    const nextVersion = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    await redisPipeline([
+      ['SET', REDIS_DB_SNAPSHOT_KEY, compressedB64],
+      ['SET', REDIS_DB_VERSION_KEY, nextVersion],
+    ]);
+    loadedSnapshotVersion = nextVersion;
+  } catch (err) {
+    console.warn('[RUPYO DB] Failed to flush snapshot to Redis:', err instanceof Error ? err.message : err);
+  }
 }
 
 function initializeSchema(db: Database.Database): void {

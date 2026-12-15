@@ -644,7 +644,7 @@ export const OnboardingFlow: React.FC = () => {
 
         <button
           type="button"
-          disabled={loading || !isMobileValid}
+          disabled={loading || mobile.length !== 10}
           onClick={handleSendOtp}
           className="w-full min-h-[50px] rounded-xl neo-button-volt font-semibold text-sm disabled:opacity-45"
         >
