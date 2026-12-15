@@ -1,0 +1,6 @@
+{
+  "name": "RUPYO",
+  "description": "Indian FinTech platform uniting credit card management, BBPS utility and loan payments, UPI transfers, dues readiness checks, selective cashback, credit builder insights, and Ryo AI Shield statement auditing.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

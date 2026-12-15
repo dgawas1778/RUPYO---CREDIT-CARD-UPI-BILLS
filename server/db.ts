@@ -1,0 +1,1018 @@
+import Database from 'better-sqlite3';
+import fs from 'node:fs';
+import path from 'node:path';
+import { decryptSensitive, encryptSensitive, hashMpin, maskPanDisplay } from './crypto.ts';
+import { addDaysIso, getTodayIsoDate } from './finance.ts';
+
+const DATA_DIR = path.resolve(process.cwd(), '.rupyo_data');
+const DB_PATH = path.join(DATA_DIR, 'rupyo.db');
+
+let dbInstance: Database.Database | null = null;
+
+export function getDb(): Database.Database {
+  if (dbInstance) return dbInstance;
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
+  }
+  const db = new Database(DB_PATH);
+  db.pragma('journal_mode = WAL');
+  db.pragma('foreign_keys = ON');
+  initializeSchema(db);
+  seedDefaultUserIfNeeded(db);
+  dbInstance = db;
+  return db;
+}
+
+function initializeSchema(db: Database.Database): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS users (
+      id TEXT PRIMARY KEY,
+      mobile TEXT UNIQUE NOT NULL,
+      full_name TEXT NOT NULL,
+      email TEXT NOT NULL,
+      pan_encrypted TEXT NOT NULL,
+      pan_masked TEXT NOT NULL,
+      kyc_verified INTEGER NOT NULL DEFAULT 1,
+      cibil_score INTEGER NOT NULL DEFAULT 785,
+      member_since TEXT NOT NULL,
+      avatar_data TEXT,
+      mpin_hash TEXT NOT NULL,
+      biometric_enabled INTEGER NOT NULL DEFAULT 0,
+      webauthn_cred_id TEXT,
+      preferred_language TEXT NOT NULL DEFAULT 'en',
+      theme_mode TEXT NOT NULL DEFAULT 'dark',
+      rewards_balance INTEGER NOT NULL DEFAULT 12500,
+      cashback_balance INTEGER NOT NULL DEFAULT 0,
+      spin_remaining INTEGER NOT NULL DEFAULT 2,
+      scratch_available INTEGER NOT NULL DEFAULT 1,
+      last_reward_label TEXT,
+      consent_json TEXT NOT NULL,
+      credit_builder_json TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS auth_sessions (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      token_hash TEXT UNIQUE NOT NULL,
+      device TEXT NOT NULL,
+      location TEXT NOT NULL,
+      last_active TEXT NOT NULL,
+      expires_at INTEGER NOT NULL,
+      revoked INTEGER NOT NULL DEFAULT 0
+    );
+
+    CREATE TABLE IF NOT EXISTS otp_sessions (
+      id TEXT PRIMARY KEY,
+      mobile TEXT NOT NULL,
+      purpose TEXT NOT NULL,
+      otp_hash TEXT NOT NULL,
+      expires_at INTEGER NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      max_attempts INTEGER NOT NULL DEFAULT 5,
+      consumed INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS bank_accounts (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      bank_name TEXT NOT NULL,
+      nickname TEXT NOT NULL,
+      masked_account TEXT NOT NULL,
+      ifsc TEXT NOT NULL,
+      vpa TEXT NOT NULL,
+      ledger_balance INTEGER NOT NULL,
+      pending_debits INTEGER NOT NULL DEFAULT 0,
+      applicable_holds INTEGER NOT NULL DEFAULT 0,
+      is_primary INTEGER NOT NULL DEFAULT 0,
+      upi_lite_enabled INTEGER NOT NULL DEFAULT 0,
+      upi_lite_balance INTEGER NOT NULL DEFAULT 0,
+      account_type TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS credit_cards (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      bank_name TEXT NOT NULL,
+      card_name TEXT NOT NULL,
+      network TEXT NOT NULL,
+      last_four TEXT NOT NULL,
+      full_number_encrypted TEXT NOT NULL,
+      cvv_encrypted TEXT NOT NULL,
+      expiry_month TEXT NOT NULL,
+      expiry_year TEXT NOT NULL,
+      holder_name TEXT NOT NULL,
+      credit_limit INTEGER NOT NULL,
+      current_due INTEGER NOT NULL,
+      min_due INTEGER NOT NULL,
+      due_date TEXT NOT NULL,
+      autopay_enabled INTEGER NOT NULL DEFAULT 0,
+      card_frozen INTEGER NOT NULL DEFAULT 0,
+      international_enabled INTEGER NOT NULL DEFAULT 1,
+      gradient_class TEXT NOT NULL,
+      accent_hex TEXT NOT NULL,
+      recent_spends_json TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS utility_bills (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      category TEXT NOT NULL,
+      biller_name TEXT NOT NULL,
+      customer_name TEXT NOT NULL,
+      consumer_number TEXT NOT NULL,
+      bill_amount INTEGER NOT NULL,
+      due_date TEXT NOT NULL,
+      bill_period TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'UNPAID',
+      paid_at INTEGER
+    );
+
+    CREATE TABLE IF NOT EXISTS cashback_merchants (
+      id TEXT PRIMARY KEY,
+      merchant_name TEXT NOT NULL,
+      exact_vpa TEXT,
+      exact_category TEXT,
+      campaign_title TEXT NOT NULL,
+      reward_type TEXT NOT NULL,
+      reward_value INTEGER NOT NULL,
+      max_cashback INTEGER NOT NULL,
+      min_spend INTEGER NOT NULL,
+      monthly_cap INTEGER NOT NULL,
+      valid_from TEXT NOT NULL,
+      valid_until TEXT NOT NULL,
+      active INTEGER NOT NULL DEFAULT 1
+    );
+
+    CREATE TABLE IF NOT EXISTS cashback_ledger (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      campaign_id TEXT NOT NULL,
+      transaction_id TEXT UNIQUE NOT NULL,
+      merchant_id TEXT NOT NULL,
+      amount INTEGER NOT NULL,
+      month_key TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'CREDITED',
+      expires_at TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS transactions (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      title TEXT NOT NULL,
+      subtitle TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      category TEXT NOT NULL,
+      amount INTEGER NOT NULL,
+      direction TEXT NOT NULL,
+      status TEXT NOT NULL,
+      timestamp TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      reference_id TEXT NOT NULL,
+      payment_source TEXT NOT NULL,
+      source_bank_id TEXT,
+      bill_id TEXT,
+      card_id TEXT,
+      coins_earned INTEGER DEFAULT 0,
+      cashback_earned INTEGER DEFAULT 0,
+      failure_reason TEXT,
+      idempotency_key TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS protect_alerts (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      title TEXT NOT NULL,
+      card_id TEXT NOT NULL,
+      card_label TEXT NOT NULL,
+      amount INTEGER NOT NULL,
+      severity TEXT NOT NULL,
+      category TEXT NOT NULL,
+      detected_date TEXT NOT NULL,
+      description TEXT NOT NULL,
+      recommendation TEXT NOT NULL,
+      dispute_draft TEXT NOT NULL,
+      dispute_draft_hi TEXT NOT NULL,
+      resolved INTEGER NOT NULL DEFAULT 0
+    );
+
+    CREATE TABLE IF NOT EXISTS vouchers (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      brand TEXT NOT NULL,
+      title TEXT NOT NULL,
+      category TEXT NOT NULL,
+      coin_cost INTEGER NOT NULL,
+      value_label TEXT NOT NULL,
+      terms TEXT NOT NULL,
+      accent_color TEXT NOT NULL,
+      promo_code TEXT NOT NULL,
+      redeemed INTEGER NOT NULL DEFAULT 0
+    );
+
+    CREATE TABLE IF NOT EXISTS notifications (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      tier INTEGER NOT NULL,
+      title TEXT NOT NULL,
+      message TEXT NOT NULL,
+      timestamp TEXT NOT NULL,
+      read INTEGER NOT NULL DEFAULT 0,
+      target_tab TEXT,
+      target_route_json TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS idempotency_keys (
+      key TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      response_json TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (key, user_id)
+    );
+  `);
+}
+
+export function seedDefaultUserIfNeeded(db: Database.Database): void {
+  const existing = db.prepare(`SELECT id, pan_encrypted FROM users WHERE mobile = ?`).get('9820451930') as
+    | { id: string; pan_encrypted: string }
+    | undefined;
+  if (existing) {
+    try {
+      decryptSensitive(existing.pan_encrypted);
+      return;
+    } catch {
+      db.prepare(`DELETE FROM users WHERE id = ?`).run(existing.id);
+    }
+  }
+
+  seedUserAccount(db, {
+    userId: 'usr-aarav',
+    mobile: '9820451930',
+    fullName: 'Aarav Kulkarni',
+    email: 'aarav.kulkarni@example.in',
+    pan: 'ABCPK4821M',
+    mpin: '2580',
+    cibilScore: 785,
+  });
+}
+
+export function seedUserAccount(
+  db: Database.Database,
+  opts: {
+    userId: string;
+    mobile: string;
+    fullName: string;
+    email: string;
+    pan: string;
+    mpin: string;
+    cibilScore: number;
+  }
+): void {
+  const todayIso = getTodayIsoDate();
+  const monthKey = todayIso.slice(0, 7);
+  const now = Date.now();
+  const firstName = opts.fullName.split(' ')[0].toLowerCase().replace(/[^a-z]/g, '') || 'member';
+
+  const insertAll = db.transaction(() => {
+    db.prepare(
+      `INSERT INTO users (
+        id, mobile, full_name, email, pan_encrypted, pan_masked, kyc_verified, cibil_score,
+        member_since, avatar_data, mpin_hash, biometric_enabled, preferred_language, theme_mode,
+        rewards_balance, cashback_balance, spin_remaining, scratch_available,
+        consent_json, credit_builder_json, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, 0, 'en', 'dark', 12500, 488, 2, 1, ?, ?, ?)`
+    ).run(
+      opts.userId,
+      opts.mobile,
+      opts.fullName,
+      opts.email,
+      encryptSensitive(opts.pan.toUpperCase()),
+      maskPanDisplay(opts.pan),
+      opts.cibilScore >= 750 ? 1 : 0,
+      opts.cibilScore,
+      'March 2025',
+      hashMpin(opts.mpin),
+      JSON.stringify({
+        pushNotifications: true,
+        smsParsing: true,
+        cameraAccess: true,
+        bureauSoftInquiry: true,
+      }),
+      JSON.stringify({
+        targetScore: 760,
+        goalsCompleted: ['on_time_streak', 'kyc_pan_verified'],
+        utilizationTargetPct: 30,
+        monthlyChecklist: [
+          { id: 'pay_on_time', title: 'Clear every bill before due date', completed: true },
+          { id: 'keep_util_low', title: 'Keep overall card utilization under 30%', completed: opts.cibilScore >= 750 },
+          { id: 'avoid_hard_pull', title: 'Zero unverified hard credit inquiries for 90 days', completed: true },
+          { id: 'maintain_mix', title: 'Keep oldest credit account active', completed: false },
+        ],
+      }),
+      now
+    );
+
+    // Seed diverse Indian bank accounts (Savings + RuPay Credit UPI)
+    const banks = [
+      {
+        id: `${opts.userId}-bank-hdfc`,
+        bankName: 'HDFC Bank',
+        nickname: 'Salary Primary',
+        maskedAccount: '•••• 6184',
+        ifsc: 'HDFC0000412',
+        vpa: `${firstName}.hdfc@rupyo`,
+        ledgerBalance: 148420,
+        pendingDebits: 1179, // matches 1 pending Airtel bill txn
+        applicableHolds: 2500,
+        isPrimary: 1,
+        upiLiteEnabled: 1,
+        upiLiteBalance: 1450,
+        accountType: 'Savings',
+      },
+      {
+        id: `${opts.userId}-bank-icici`,
+        bankName: 'ICICI Bank',
+        nickname: 'Bill Reserve',
+        maskedAccount: '•••• 2940',
+        ifsc: 'ICIC0000106',
+        vpa: `${firstName}.icici@rupyo`,
+        ledgerBalance: 64350,
+        pendingDebits: 0,
+        applicableHolds: 0,
+        isPrimary: 0,
+        upiLiteEnabled: 0,
+        upiLiteBalance: 0,
+        accountType: 'Savings',
+      },
+      {
+        id: `${opts.userId}-bank-kotak`,
+        bankName: 'Kotak Mahindra Bank',
+        nickname: '811 Savings',
+        maskedAccount: '•••• 5412',
+        ifsc: 'KKBK0000812',
+        vpa: `${firstName}.kotak@rupyo`,
+        ledgerBalance: 22180,
+        pendingDebits: 0,
+        applicableHolds: 0,
+        isPrimary: 0,
+        upiLiteEnabled: 0,
+        upiLiteBalance: 0,
+        accountType: 'Savings',
+      },
+      {
+        id: `${opts.userId}-bank-rupay-cc`,
+        bankName: 'Federal Bank RuPay Credit',
+        nickname: 'RuPay UPI Line',
+        maskedAccount: '•••• 3091',
+        ifsc: 'FDRL0001420',
+        vpa: `${firstName}.rupaycc@rupyo`,
+        ledgerBalance: 280000,
+        pendingDebits: 0,
+        applicableHolds: 0,
+        isPrimary: 0,
+        upiLiteEnabled: 0,
+        upiLiteBalance: 0,
+        accountType: 'RuPay Credit UPI',
+      },
+    ];
+
+    const insertBank = db.prepare(
+      `INSERT INTO bank_accounts (
+        id, user_id, bank_name, nickname, masked_account, ifsc, vpa,
+        ledger_balance, pending_debits, applicable_holds, is_primary,
+        upi_lite_enabled, upi_lite_balance, account_type
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    for (const b of banks) {
+      insertBank.run(
+        b.id,
+        opts.userId,
+        b.bankName,
+        b.nickname,
+        b.maskedAccount,
+        b.ifsc,
+        b.vpa,
+        b.ledgerBalance,
+        b.pendingDebits,
+        b.applicableHolds,
+        b.isPrimary,
+        b.upiLiteEnabled,
+        b.upiLiteBalance,
+        b.accountType
+      );
+    }
+
+    // Seed diverse synthetic credit cards (Visa, Mastercard, RuPay, Amex) with encrypted synthetic numbers & CVV
+    const cards = [
+      {
+        id: `${opts.userId}-card-hdfc`,
+        bankName: 'HDFC Bank',
+        cardName: 'Infinia Metal',
+        network: 'Visa',
+        lastFour: '4829',
+        fullNumber: '4532884122904829',
+        cvv: '418',
+        expM: '08',
+        expY: '29',
+        limit: 850000,
+        due: 42650,
+        minDue: 2150,
+        dueDate: addDaysIso(todayIso, 1), // Due Tomorrow
+        autopay: 0,
+        frozen: 0,
+        intl: 1,
+        grad: 'from-[#1D2421] via-[#151A18] to-[#0D100F]',
+        hex: '#7BFF00',
+        spends: [
+          { id: 'cs-1', merchant: 'Apple India Online', category: 'Electronics', date: '05 Dec', amount: 24900 },
+          { id: 'cs-2', merchant: 'IndiGo Airlines', category: 'Travel', date: '02 Dec', amount: 11450 },
+          { id: 'cs-3', merchant: 'Blue Tokai Coffee', category: 'Dining', date: '30 Nov', amount: 1240 },
+          { id: 'cs-4', merchant: 'Taj Hotels Bengaluru', category: 'Hospitality', date: '26 Nov', amount: 5060 },
+        ],
+      },
+      {
+        id: `${opts.userId}-card-sbi`,
+        bankName: 'SBI Card',
+        cardName: 'Cashback Elite',
+        network: 'Mastercard',
+        lastFour: '7714',
+        fullNumber: '5412759011837714',
+        cvv: '739',
+        expM: '11',
+        expY: '28',
+        limit: 240000,
+        due: 18940,
+        minDue: 950,
+        dueDate: addDaysIso(todayIso, 4),
+        autopay: 1,
+        frozen: 0,
+        intl: 0,
+        grad: 'from-[#182622] via-[#121D1A] to-[#0B100E]',
+        hex: '#00E54F',
+        spends: [
+          { id: 'cs-5', merchant: 'Amazon Pay India', category: 'Shopping', date: '04 Dec', amount: 8990 },
+          { id: 'cs-6', merchant: 'Swiggy Instamart', category: 'Groceries', date: '03 Dec', amount: 2140 },
+          { id: 'cs-7', merchant: 'SBI Annual Maintenance Fee', category: 'Bank Fee', date: '01 Dec', amount: 299, flagged: true },
+          { id: 'cs-8', merchant: 'Zomato Gold Order', category: 'Dining', date: '28 Nov', amount: 1450, flagged: true },
+        ],
+      },
+      {
+        id: `${opts.userId}-card-federal`,
+        bankName: 'Federal Bank',
+        cardName: 'Signet RuPay',
+        network: 'RuPay',
+        lastFour: '3091',
+        fullNumber: '6521940288103091',
+        cvv: '604',
+        expM: '05',
+        expY: '30',
+        limit: 320000,
+        due: 9420,
+        minDue: 480,
+        dueDate: todayIso, // Due Today
+        autopay: 1,
+        frozen: 0,
+        intl: 1,
+        grad: 'from-[#22241C] via-[#181A14] to-[#10110D]',
+        hex: '#A3FF00',
+        spends: [
+          { id: 'cs-9', merchant: 'BESCOM Electricity', category: 'Utilities', date: '04 Dec', amount: 2386 },
+          { id: 'cs-10', merchant: 'Uber India Rides', category: 'Commute', date: '01 Dec', amount: 1180 },
+          { id: 'cs-11', merchant: 'BookMyShow IMAX', category: 'Entertainment', date: '25 Nov', amount: 1640 },
+        ],
+      },
+      {
+        id: `${opts.userId}-card-axis`,
+        bankName: 'Axis Bank',
+        cardName: 'Burgundy Reserve',
+        network: 'Amex',
+        lastFour: '9105',
+        fullNumber: '378282246319105',
+        cvv: '8294',
+        expM: '03',
+        expY: '29',
+        limit: 600000,
+        due: 0,
+        minDue: 0,
+        dueDate: addDaysIso(todayIso, 14),
+        autopay: 1,
+        frozen: 0,
+        intl: 1,
+        grad: 'from-[#221E28] via-[#17151C] to-[#0F0E12]',
+        hex: '#F5F5F7',
+        spends: [{ id: 'cs-12', merchant: 'Air India Priority Upgrade', category: 'Travel', date: '22 Nov', amount: 4200 }],
+      },
+    ];
+
+    const insertCard = db.prepare(
+      `INSERT INTO credit_cards (
+        id, user_id, bank_name, card_name, network, last_four,
+        full_number_encrypted, cvv_encrypted, expiry_month, expiry_year,
+        holder_name, credit_limit, current_due, min_due, due_date,
+        autopay_enabled, card_frozen, international_enabled, gradient_class, accent_hex, recent_spends_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    for (const c of cards) {
+      const util = Math.max(2, Math.round((c.due / c.limit) * 100));
+      void util;
+      insertCard.run(
+        c.id,
+        opts.userId,
+        c.bankName,
+        c.cardName,
+        c.network,
+        c.lastFour,
+        encryptSensitive(c.fullNumber),
+        encryptSensitive(c.cvv),
+        c.expM,
+        c.expY,
+        opts.fullName.toUpperCase(),
+        c.limit,
+        c.due,
+        c.minDue,
+        c.dueDate,
+        c.autopay,
+        c.frozen,
+        c.intl,
+        c.grad,
+        c.hex,
+        JSON.stringify(c.spends)
+      );
+    }
+
+    // Seed varied realistic BBPS utility & loan obligations (non-round amounts, relative due dates)
+    const bills = [
+      { id: `${opts.userId}-bill-elec`, cat: 'Electricity', biller: 'BESCOM Bengaluru', num: 'KA-BLR-882914', amt: 2386, due: addDaysIso(todayIso, 2), period: 'Nov–Dec 2026', status: 'UNPAID' },
+      { id: `${opts.userId}-bill-water`, cat: 'Water', biller: 'BWSSB Water Board', num: 'WTR-440918', amt: 749, due: todayIso, period: 'Dec 2026', status: 'UNPAID' },
+      { id: `${opts.userId}-bill-gas`, cat: 'Gas', biller: 'Mahanagar Gas PNG', num: 'MGL-602914', amt: 1247, due: addDaysIso(todayIso, 5), period: 'Nov–Dec 2026', status: 'UNPAID' },
+      { id: `${opts.userId}-bill-bb`, cat: 'Broadband', biller: 'Airtel Xstream Fiber', num: 'BB-08041928', amt: 1179, due: addDaysIso(todayIso, -1), period: 'Dec 2026', status: 'UNPAID' },
+      { id: `${opts.userId}-bill-mob`, cat: 'Mobile Recharge', biller: 'Jio Postpaid Plus', num: opts.mobile, amt: 699, due: addDaysIso(todayIso, 6), period: 'Dec Cycle', status: 'UNPAID' },
+      { id: `${opts.userId}-bill-dth`, cat: 'DTH', biller: 'Tata Play HD Pack', num: 'DTH-10948271', amt: 468, due: addDaysIso(todayIso, 8), period: 'Dec 2026', status: 'UNPAID' },
+      { id: `${opts.userId}-bill-loan`, cat: 'Loans', biller: 'IDFC FIRST Home Loan EMI', num: 'HL-9901824', amt: 24865, due: addDaysIso(todayIso, 3), period: 'EMI #28 of 180', status: 'UNPAID' },
+      { id: `${opts.userId}-bill-loan2`, cat: 'Loans', biller: 'Bajaj Finserv Consumer EMI', num: 'BFL-339104', amt: 3125, due: addDaysIso(todayIso, 1), period: 'EMI #5 of 12', status: 'UNPAID' },
+      { id: `${opts.userId}-bill-ins`, cat: 'Insurance', biller: 'Tata AIA Life Insurance', num: 'POL-90128412', amt: 14240, due: addDaysIso(todayIso, 11), period: 'Annual Renewal', status: 'UNPAID' },
+      { id: `${opts.userId}-bill-fastag`, cat: 'FASTag', biller: 'NHAI IHMCL FASTag', num: 'KA01MN4829', amt: 1050, due: addDaysIso(todayIso, 9), period: 'Auto Top-Up', status: 'PAID' },
+      { id: `${opts.userId}-bill-rent`, cat: 'Rent', biller: 'Prestige Shantiniketan Maintenance', num: 'RENT-BLR-402', amt: 38000, due: addDaysIso(todayIso, 18), period: 'Dec 2026', status: 'PAID' },
+    ];
+
+    const insertBill = db.prepare(
+      `INSERT INTO utility_bills (
+        id, user_id, category, biller_name, customer_name, consumer_number,
+        bill_amount, due_date, bill_period, status, paid_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    for (const b of bills) {
+      insertBill.run(
+        b.id,
+        opts.userId,
+        b.cat,
+        b.biller,
+        opts.fullName,
+        b.num,
+        b.amt,
+        b.due,
+        b.period,
+        b.status,
+        b.status === 'PAID' ? now - 86_400_000 * 3 : null
+      );
+    }
+
+    // Seed verified exact cashback merchant campaigns (shared catalog)
+    const validFrom = addDaysIso(todayIso, -15);
+    const validUntil = addDaysIso(todayIso, 45);
+    const campaigns = [
+      { id: 'camp-swiggy', name: 'Swiggy Checkout', vpa: 'swiggy@icici', cat: null, title: '₹45 Cashback on Swiggy ≥ ₹499', type: 'flat', val: 45, max: 45, min: 499, cap: 180 },
+      { id: 'camp-bluetokai', name: 'Blue Tokai Roasters', vpa: 'bluetokai.blr@okhdfcbank', cat: null, title: '₹30 Cashback on Blue Tokai ≥ ₹350', type: 'flat', val: 30, max: 30, min: 350, cap: 120 },
+      { id: 'camp-uber', name: 'Uber India', vpa: 'uber@axisbank', cat: null, title: '₹35 Cashback on Uber ≥ ₹300', type: 'flat', val: 35, max: 35, min: 300, cap: 140 },
+      { id: 'camp-cc', name: 'Credit Card Bill', vpa: null, cat: 'Credit Card', title: '1% Cashback up to ₹250 on Card Bills ≥ ₹5,000', type: 'pct', val: 1, max: 250, min: 5000, cap: 350 },
+      { id: 'camp-elec', name: 'Electricity Bill', vpa: null, cat: 'Electricity', title: '2% Cashback up to ₹150 on Electricity ≥ ₹1,000', type: 'pct', val: 2, max: 150, min: 1000, cap: 200 },
+      { id: 'camp-loans', name: 'Loan EMI Repayment', vpa: null, cat: 'Loans', title: '1.5% Cashback up to ₹175 on Loan EMIs ≥ ₹2,000', type: 'pct', val: 2, max: 175, min: 2000, cap: 250 },
+    ];
+    const insertCamp = db.prepare(
+      `INSERT OR IGNORE INTO cashback_merchants (
+        id, merchant_name, exact_vpa, exact_category, campaign_title,
+        reward_type, reward_value, max_cashback, min_spend, monthly_cap,
+        valid_from, valid_until, active
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`
+    );
+    for (const c of campaigns) {
+      insertCamp.run(c.id, c.name, c.vpa, c.cat, c.title, c.type, c.val, c.max, c.min, c.cap, validFrom, validUntil);
+    }
+
+    // Seed transactions including realistic subscriptions (Netflix price hike ₹499 -> ₹649), pending bill hold, credits, and cashback
+    const txns = [
+      {
+        id: `${opts.userId}-txn-1`,
+        title: 'Swiggy Checkout',
+        subtitle: 'UPI Merchant · swiggy@icici',
+        kind: 'UPI',
+        cat: 'Groceries',
+        amt: 842,
+        dir: 'debit',
+        status: 'Success',
+        ts: 'Today, 10:18 AM',
+        createdAt: now - 3_600_000 * 3,
+        ref: 'UPI634109823411',
+        src: 'HDFC Bank •••• 6184',
+        bankId: `${opts.userId}-bank-hdfc`,
+        billId: null,
+        cardId: null,
+        coins: 0,
+        cb: 45,
+      },
+      {
+        id: `${opts.userId}-txn-2`,
+        title: 'Airtel Xstream Fiber',
+        subtitle: 'BBPS Broadband · BB-08041928',
+        kind: 'Utility Bill',
+        cat: 'Broadband',
+        amt: 1179,
+        dir: 'debit',
+        status: 'Pending',
+        ts: 'Yesterday, 9:40 PM',
+        createdAt: now - 86_400_000,
+        ref: 'BBPS7741289012',
+        src: 'HDFC Bank •••• 6184',
+        bankId: `${opts.userId}-bank-hdfc`,
+        billId: `${opts.userId}-bill-bb`,
+        cardId: null,
+        coins: 0,
+        cb: 0,
+      },
+      {
+        id: `${opts.userId}-txn-3`,
+        title: 'Netflix India',
+        subtitle: 'Recurring Subscription · Card Auto-Debit',
+        kind: 'UPI',
+        cat: 'Subscription',
+        amt: 649,
+        dir: 'debit',
+        status: 'Success',
+        ts: '3 days ago',
+        createdAt: now - 86_400_000 * 3,
+        ref: 'SUB9928172603',
+        src: 'HDFC Bank •••• 6184',
+        bankId: `${opts.userId}-bank-hdfc`,
+        billId: null,
+        cardId: null,
+        coins: 0,
+        cb: 0,
+      },
+      {
+        id: `${opts.userId}-txn-4`,
+        title: 'Axis Burgundy Reserve Pay',
+        subtitle: 'Credit Card Settlement · •••• 9105',
+        kind: 'Card Bill',
+        cat: 'Credit Card',
+        amt: 28450,
+        dir: 'debit',
+        status: 'Success',
+        ts: '5 days ago',
+        createdAt: now - 86_400_000 * 5,
+        ref: 'BBPS9928172635',
+        src: 'ICICI Bank •••• 2940',
+        bankId: `${opts.userId}-bank-icici`,
+        billId: null,
+        cardId: `${opts.userId}-card-axis`,
+        coins: 28450,
+        cb: 250,
+      },
+      {
+        id: `${opts.userId}-txn-5`,
+        title: 'Priya Nair',
+        subtitle: 'UPI Credit · Split Settlement',
+        kind: 'UPI',
+        cat: 'P2P Transfer',
+        amt: 1950,
+        dir: 'credit',
+        status: 'Success',
+        ts: '6 days ago',
+        createdAt: now - 86_400_000 * 6,
+        ref: 'UPI633489102211',
+        src: 'HDFC Bank •••• 6184',
+        bankId: `${opts.userId}-bank-hdfc`,
+        billId: null,
+        cardId: null,
+        coins: 0,
+        cb: 0,
+      },
+      {
+        id: `${opts.userId}-txn-6`,
+        title: 'Spotify Premium Duo',
+        subtitle: 'Recurring Subscription · Monthly Mandate',
+        kind: 'UPI',
+        cat: 'Subscription',
+        amt: 149,
+        dir: 'debit',
+        status: 'Success',
+        ts: '9 days ago',
+        createdAt: now - 86_400_000 * 9,
+        ref: 'SUB8827162510',
+        src: 'Kotak Mahindra •••• 5412',
+        bankId: `${opts.userId}-bank-kotak`,
+        billId: null,
+        cardId: null,
+        coins: 0,
+        cb: 0,
+      },
+      {
+        id: `${opts.userId}-txn-7`,
+        title: 'Apple iCloud+ 200GB',
+        subtitle: 'Recurring Subscription · UPI AutoPay',
+        kind: 'UPI',
+        cat: 'Subscription',
+        amt: 219,
+        dir: 'debit',
+        status: 'Success',
+        ts: '12 days ago',
+        createdAt: now - 86_400_000 * 12,
+        ref: 'SUB7741002918',
+        src: 'HDFC Bank •••• 6184',
+        bankId: `${opts.userId}-bank-hdfc`,
+        billId: null,
+        cardId: null,
+        coins: 0,
+        cb: 0,
+      },
+      {
+        id: `${opts.userId}-txn-8`,
+        title: 'Zomato Order #8821',
+        subtitle: 'Gateway Timeout · Zero Funds Debited',
+        kind: 'UPI',
+        cat: 'Dining',
+        amt: 1450,
+        dir: 'debit',
+        status: 'Failed',
+        ts: '14 days ago',
+        createdAt: now - 86_400_000 * 14,
+        ref: 'UPI633671829011',
+        src: 'HDFC Bank •••• 6184',
+        bankId: `${opts.userId}-bank-hdfc`,
+        billId: null,
+        cardId: null,
+        coins: 0,
+        cb: 0,
+      },
+      // Prior cycle subscription entries so Watchdog computes cadence & detects Netflix price hike (₹499 -> ₹649)
+      {
+        id: `${opts.userId}-txn-9`,
+        title: 'Netflix India',
+        subtitle: 'Recurring Subscription · Prior Cycle',
+        kind: 'UPI',
+        cat: 'Subscription',
+        amt: 499,
+        dir: 'debit',
+        status: 'Success',
+        ts: '33 days ago',
+        createdAt: now - 86_400_000 * 33,
+        ref: 'SUB9928171102',
+        src: 'HDFC Bank •••• 6184',
+        bankId: `${opts.userId}-bank-hdfc`,
+        billId: null,
+        cardId: null,
+        coins: 0,
+        cb: 0,
+      },
+      {
+        id: `${opts.userId}-txn-10`,
+        title: 'Spotify Premium Duo',
+        subtitle: 'Recurring Subscription · Prior Cycle',
+        kind: 'UPI',
+        cat: 'Subscription',
+        amt: 149,
+        dir: 'debit',
+        status: 'Success',
+        ts: '39 days ago',
+        createdAt: now - 86_400_000 * 39,
+        ref: 'SUB8827160902',
+        src: 'Kotak Mahindra •••• 5412',
+        bankId: `${opts.userId}-bank-kotak`,
+        billId: null,
+        cardId: null,
+        coins: 0,
+        cb: 0,
+      },
+      {
+        id: `${opts.userId}-txn-11`,
+        title: 'Apple iCloud+ 200GB',
+        subtitle: 'Recurring Subscription · Prior Cycle',
+        kind: 'UPI',
+        cat: 'Subscription',
+        amt: 219,
+        dir: 'debit',
+        status: 'Success',
+        ts: '42 days ago',
+        createdAt: now - 86_400_000 * 42,
+        ref: 'SUB7741001105',
+        src: 'HDFC Bank •••• 6184',
+        bankId: `${opts.userId}-bank-hdfc`,
+        billId: null,
+        cardId: null,
+        coins: 0,
+        cb: 0,
+      },
+    ];
+
+    const insertTxn = db.prepare(
+      `INSERT INTO transactions (
+        id, user_id, title, subtitle, kind, category, amount, direction, status,
+        timestamp, created_at, reference_id, payment_source, source_bank_id, bill_id, card_id,
+        coins_earned, cashback_earned
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    for (const t of txns) {
+      insertTxn.run(
+        t.id,
+        opts.userId,
+        t.title,
+        t.subtitle,
+        t.kind,
+        t.cat,
+        t.amt,
+        t.dir,
+        t.status,
+        t.ts,
+        t.createdAt,
+        t.ref,
+        t.src,
+        t.bankId,
+        t.billId,
+        t.cardId,
+        t.coins,
+        t.cb
+      );
+    }
+
+    // Seed initial cashback ledger matching credited transactions above
+    const insertCbLedger = db.prepare(
+      `INSERT INTO cashback_ledger (
+        id, user_id, campaign_id, transaction_id, merchant_id, amount, month_key, status, expires_at, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'CREDITED', ?, ?)`
+    );
+    insertCbLedger.run(
+      `${opts.userId}-cbl-1`,
+      opts.userId,
+      'camp-swiggy',
+      `${opts.userId}-txn-1`,
+      'camp-swiggy',
+      45,
+      monthKey,
+      addDaysIso(todayIso, 60),
+      now - 3_600_000 * 3
+    );
+    insertCbLedger.run(
+      `${opts.userId}-cbl-2`,
+      opts.userId,
+      'camp-cc',
+      `${opts.userId}-txn-4`,
+      'camp-cc',
+      250,
+      monthKey,
+      addDaysIso(todayIso, 60),
+      now - 86_400_000 * 5
+    );
+
+    // Seed Ryo AI Shield alerts (with bilingual EN + HI dispute drafts)
+    const alerts = [
+      {
+        id: `${opts.userId}-pa-1`,
+        title: 'Hidden Annual Fee Detected on SBI Card',
+        cardId: `${opts.userId}-card-sbi`,
+        cardLabel: 'SBI Cashback •••• 7714',
+        amount: 299,
+        severity: 'crimson',
+        cat: 'Hidden Fee',
+        date: '01 Dec 2026',
+        desc: 'An unannounced ₹299 annual maintenance charge was billed despite crossing your ₹2,00,000 annual spend waiver milestone.',
+        rec: 'Request immediate fee reversal under cardholder spend-waiver terms.',
+        draft: `Subject: Fee Reversal Request — SBI Cashback Card Ending 7714\n\nDear SBI Card Customer Care,\n\nI noticed an Annual Maintenance Fee of ₹299 posted on 01 Dec 2026 on my SBI Cashback Card ending 7714. My cumulative annual spends exceed the ₹2,00,000 waiver threshold.\n\nKindly reverse this ₹299 charge (plus applicable GST) within 5 working days.\n\nRegards,\n${opts.fullName}\nRegistered Mobile: +91 ${opts.mobile}`,
+        draftHi: `विषय: वार्षिक शुल्क वापसी अनुरोध — SBI कैशबैक कार्ड (अंतिम अंक 7714)\n\nप्रिय SBI कार्ड ग्राहक सेवा,\n\nमेरे SBI कैशबैक कार्ड (7714) पर 01 दिसम्बर 2026 को ₹299 का वार्षिक शुल्क लगाया गया है, जबकि मेरा वार्षिक खर्च ₹2,00,000 की छूट सीमा को पार कर चुका है।\n\nकृपया ₹299 का यह शुल्क (और लागू GST) 5 कार्यदिवसों के भीतर वापस करने की कृपा करें।\n\nभवदीय,\n${opts.fullName}\nपंजीकृत मोबाइल: +91 ${opts.mobile}`,
+      },
+      {
+        id: `${opts.userId}-pa-2`,
+        title: 'Duplicate Merchant Charge — Zomato',
+        cardId: `${opts.userId}-card-sbi`,
+        cardLabel: 'SBI Cashback •••• 7714',
+        amount: 1450,
+        severity: 'crimson',
+        cat: 'Duplicate Charge',
+        date: '28 Nov 2026',
+        desc: 'Two identical ₹1,450 authorizations settled within 90 seconds for Order #8821.',
+        rec: 'Raise a duplicate chargeback dispute referencing #ZMT-8821.',
+        draft: `Subject: Duplicate Charge Dispute (₹1,450) — Card Ending 7714\n\nDear Disputes Team,\n\nI was billed twice for ₹1,450 on 28 Nov 2026 at Zomato Order (#ZMT-8821). Only one order was fulfilled.\n\nPlease initiate a chargeback reversal for the duplicate ₹1,450 debit.\n\nRegards,\n${opts.fullName}`,
+        draftHi: `विषय: दोहरे शुल्क का विवाद (₹1,450) — कार्ड समाप्त 7714\n\nप्रिय विवाद निवारण टीम,\n\nदिनांक 28 नवम्बर 2026 को Zomato ऑर्डर (#ZMT-8821) के लिए मेरे कार्ड से ₹1,450 दो बार काटे गए, जबकि केवल एक ही ऑर्डर प्राप्त हुआ।\n\nकृपया अतिरिक्त ₹1,450 की वापसी (चार्जबैक) की प्रक्रिया शुरू करें।\n\nभवदीय,\n${opts.fullName}`,
+      },
+      {
+        id: `${opts.userId}-pa-3`,
+        title: 'Urgent Statement Due — HDFC Infinia',
+        cardId: `${opts.userId}-card-hdfc`,
+        cardLabel: 'HDFC Infinia •••• 4829',
+        amount: 42650,
+        severity: 'amber',
+        cat: 'Late Fee Risk',
+        date: 'Today',
+        desc: 'Statement due of ₹42,650 is due tomorrow. Missing the deadline triggers an estimated ₹1,300 late fee plus finance charges.',
+        rec: 'Settle at least minimum due or full ₹42,650 before the deadline.',
+        draft: '',
+        draftHi: '',
+      },
+    ];
+
+    const insertAlert = db.prepare(
+      `INSERT INTO protect_alerts (
+        id, user_id, title, card_id, card_label, amount, severity, category,
+        detected_date, description, recommendation, dispute_draft, dispute_draft_hi, resolved
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`
+    );
+    for (const a of alerts) {
+      insertAlert.run(
+        a.id,
+        opts.userId,
+        a.title,
+        a.cardId,
+        a.cardLabel,
+        a.amount,
+        a.severity,
+        a.cat,
+        a.date,
+        a.desc,
+        a.rec,
+        a.draft,
+        a.draftHi
+      );
+    }
+
+    // Seed vouchers
+    const vouchers = [
+      { id: `${opts.userId}-v-myntra`, brand: 'Myntra Luxe', title: '₹500 Instant Gift Voucher', cat: 'Shopping', cost: 2500, val: '₹500 OFF', terms: 'Valid on orders above ₹1,999 across Myntra Luxe & Fashion.', hex: '#FF3F6C', code: 'RUPYO-MYN5-8492' },
+      { id: `${opts.userId}-v-cult`, brand: 'Cult.fit Elite', title: '30-Day Pro Pass Extension', cat: 'Fitness', cost: 3500, val: '₹1,499 Value', terms: 'Redeemable on Cult.fit memberships across India for 60 days.', hex: '#00E54F', code: 'RUPYO-CULT-3091' },
+      { id: `${opts.userId}-v-swiggy`, brand: 'Swiggy One', title: '₹250 Gourmet Dining Credit', cat: 'Dining', cost: 1250, val: '₹250 Credit', terms: 'Applicable on Swiggy Dineout & Food orders above ₹799.', hex: '#FFB800', code: 'RUPYO-SWIG-250X' },
+      { id: `${opts.userId}-v-fly`, brand: 'Air India Priority', title: 'Complimentary Lounge Access', cat: 'Travel', cost: 4200, val: '1 Domestic Pass', terms: 'Valid at domestic airport lounges across Delhi, Mumbai & Bengaluru.', hex: '#A3FF00', code: 'RUPYO-FLY-7740' },
+      { id: `${opts.userId}-v-bms`, brand: 'BookMyShow IMAX', title: 'Buy 1 Get 1 IMAX Ticket', cat: 'Entertainment', cost: 1800, val: 'Up to ₹600', terms: 'Applicable on weekend IMAX bookings across metro cities.', hex: '#FFB800', code: 'RUPYO-BMS-4412' },
+    ];
+    const insertVoucher = db.prepare(
+      `INSERT INTO vouchers (
+        id, user_id, brand, title, category, coin_cost, value_label, terms, accent_color, promo_code, redeemed
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`
+    );
+    for (const v of vouchers) {
+      insertVoucher.run(v.id, opts.userId, v.brand, v.title, v.cat, v.cost, v.val, v.terms, v.hex, v.code);
+    }
+
+    // Seed notifications
+    const notifs = [
+      {
+        id: `${opts.userId}-n1`,
+        tier: 1,
+        title: 'HDFC Infinia Bill Due Tomorrow',
+        msg: '₹42,650 due tomorrow. Pay now to earn 42,650 Coins + ₹250 instant cashback.',
+        ts: '14m ago',
+        read: 0,
+        tab: 'cards',
+        route: JSON.stringify({ view: 'bill-pay', preselectedCategory: 'Credit Card', preselectedCardId: `${opts.userId}-card-hdfc` }),
+      },
+      {
+        id: `${opts.userId}-n2`,
+        tier: 1,
+        title: 'Netflix Subscription Price Hike (+₹150)',
+        msg: 'Subscription Watchdog detected Netflix India increased from ₹499 to ₹649/month.',
+        ts: '1h ago',
+        read: 0,
+        tab: 'home',
+        route: JSON.stringify({ view: 'notifications' }),
+      },
+      {
+        id: `${opts.userId}-n3`,
+        tier: 1,
+        title: 'Duplicate Charge Flagged (₹1,450)',
+        msg: 'Ryo AI Shield detected a duplicate Zomato charge on SBI Cashback •••• 7714.',
+        ts: '2h ago',
+        read: 0,
+        tab: 'home',
+        route: JSON.stringify({ view: 'protect' }),
+      },
+      {
+        id: `${opts.userId}-n4`,
+        tier: 2,
+        title: 'CIBIL Score Rose +6 Points',
+        msg: 'Your latest refresh moved your CIBIL score from 779 to 785.',
+        ts: 'Yesterday',
+        read: 0,
+        tab: 'home',
+        route: JSON.stringify({ view: 'score' }),
+      },
+    ];
+    const insertNotif = db.prepare(
+      `INSERT INTO notifications (
+        id, user_id, tier, title, message, timestamp, read, target_tab, target_route_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    for (const n of notifs) {
+      insertNotif.run(n.id, opts.userId, n.tier, n.title, n.msg, n.ts, n.read, n.tab, n.route);
+    }
+  });
+
+  insertAll();
+}

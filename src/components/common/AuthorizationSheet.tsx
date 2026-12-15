@@ -1,0 +1,129 @@
+import React, { useState } from 'react';
+import { Fingerprint, Lock, ShieldCheck } from 'lucide-react';
+import { useApp } from '../../context/AppContext';
+import { authService } from '../../services/authService';
+import { formatINR } from '../../utils/formatters';
+import { BottomSheet } from './BottomSheet';
+import { PinInput } from './PinInput';
+
+interface AuthorizationSheetProps {
+  open: boolean;
+  onClose: () => void;
+  amount: number;
+  title: string;
+  subtitle: string;
+  onAuthorized: () => Promise<void> | void;
+}
+
+export const AuthorizationSheet: React.FC<AuthorizationSheetProps> = ({
+  open,
+  onClose,
+  amount,
+  title,
+  subtitle,
+  onAuthorized,
+}) => {
+  const { state } = useApp();
+  const [mpin, setMpin] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const handleConfirmMpin = async () => {
+    if (mpin.length !== 4) {
+      setError('Enter your 4-digit RUPYO MPIN.');
+      return;
+    }
+    setBusy(true);
+    setError('');
+    const check = await authService.verifyMpin(mpin);
+    if (!check.verified) {
+      setBusy(false);
+      setError(check.message || 'Incorrect 4-digit MPIN.');
+      return;
+    }
+    try {
+      await onAuthorized();
+    } finally {
+      setBusy(false);
+      setMpin('');
+    }
+  };
+
+  const handleBiometric = async () => {
+    setBusy(true);
+    setError('');
+    const bioRes = await authService.verifyDeviceBiometric();
+    if (!bioRes.ok) {
+      setBusy(false);
+      setError(bioRes.message);
+      return;
+    }
+    try {
+      await onAuthorized();
+    } finally {
+      setBusy(false);
+      setMpin('');
+    }
+  };
+
+  return (
+    <BottomSheet
+      open={open}
+      onClose={() => {
+        if (!busy) {
+          setMpin('');
+          setError('');
+          onClose();
+        }
+      }}
+      title={title}
+      subtitle={subtitle}
+    >
+      <div className="space-y-5">
+        <div className="p-4 rounded-2xl neo-inset flex items-center justify-between">
+          <div>
+            <p className="text-xs text-[var(--rupyo-muted)]">Authorizing Amount</p>
+            <p className="text-2xl font-bold font-mono-tabular text-[var(--rupyo-text)] mt-0.5">{formatINR(amount)}</p>
+          </div>
+          <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--rupyo-accent)]">
+            <ShieldCheck className="w-4 h-4" />
+            <span>Encrypted Auth</span>
+          </div>
+        </div>
+
+        <div className="space-y-3">
+          <label className="text-sm font-medium text-[var(--rupyo-text)] flex items-center gap-2">
+            <Lock className="w-4 h-4 text-[var(--rupyo-muted)]" />
+            <span>Enter 4-Digit MPIN</span>
+          </label>
+
+          <PinInput length={4} value={mpin} onChange={setMpin} masked label="4-digit MPIN" />
+          {error && <p className="text-xs text-[var(--rupyo-crimson)] leading-relaxed">{error}</p>}
+        </div>
+
+        <div className="space-y-2.5 pt-1">
+          <button
+            type="button"
+            disabled={busy || mpin.length !== 4}
+            onClick={handleConfirmMpin}
+            className="w-full min-h-[48px] rounded-xl neo-button-volt font-semibold text-sm flex items-center justify-center disabled:opacity-45 transition-opacity"
+          >
+            {busy ? 'Authorizing...' : `Confirm & Pay ${formatINR(amount)}`}
+          </button>
+
+          {state.authState.biometricEnabled && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={handleBiometric}
+              className="w-full min-h-[48px] rounded-xl bg-[var(--rupyo-inset)] border border-[var(--rupyo-border)] text-[var(--rupyo-text)] font-medium text-sm flex items-center justify-center gap-2 hover:bg-[var(--rupyo-surface-hover)] disabled:opacity-50 transition-colors"
+            >
+              <Fingerprint className="w-4 h-4 text-[var(--rupyo-accent)]" />
+              <span>Authorize with Device Biometric</span>
+            </button>
+          )}
+        </div>
+      </div>
+    </BottomSheet>
+  );
+};

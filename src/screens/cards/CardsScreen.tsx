@@ -1,0 +1,1314 @@
+import React, { useEffect, useState } from 'react';
+import {
+  ArrowLeft,
+  BadgePercent,
+  Building2,
+  Car,
+  ChevronRight,
+  CreditCard as CardIcon,
+  Droplets,
+  Eye,
+  EyeOff,
+  Flame,
+  Globe,
+  Landmark,
+  Lock,
+  ReceiptText,
+  RefreshCw,
+  Shield,
+  ShieldCheck,
+  Smartphone,
+  Tv,
+  Wifi,
+  Zap,
+} from 'lucide-react';
+import { AuthorizationSheet } from '../../components/common/AuthorizationSheet';
+import { BottomSheet } from '../../components/common/BottomSheet';
+import { NeoCard } from '../../components/common/NeoCard';
+import { PaymentResultData, PaymentResultView } from '../../components/common/PaymentResultView';
+import { SkeletonCardList } from '../../components/common/SkeletonLoader';
+import { useApp } from '../../context/AppContext';
+import { apiFetch } from '../../services/apiClient';
+import { authService } from '../../services/authService';
+import { FetchedBill, paymentService } from '../../services/paymentService';
+import { BillCategory, CreditCard, TransactionStatus } from '../../types';
+import { evaluateBillCashback } from '../../utils/cashback';
+import { formatINR } from '../../utils/formatters';
+
+const BILL_CATEGORIES: Array<{ id: BillCategory; icon: React.ComponentType<{ className?: string }> }> = [
+  { id: 'Credit Card', icon: CardIcon },
+  { id: 'Electricity', icon: Zap },
+  { id: 'Water', icon: Droplets },
+  { id: 'Gas', icon: Flame },
+  { id: 'Broadband', icon: Wifi },
+  { id: 'Mobile Recharge', icon: Smartphone },
+  { id: 'DTH', icon: Tv },
+  { id: 'Loans', icon: Landmark },
+  { id: 'Insurance', icon: Shield },
+  { id: 'FASTag', icon: Car },
+  { id: 'Rent', icon: Building2 },
+];
+
+const BILLERS_BY_CATEGORY: Record<BillCategory, string[]> = {
+  'Credit Card': ['HDFC Bank', 'SBI Card', 'ICICI Bank', 'Axis Bank'],
+  Electricity: ['BESCOM Bengaluru', 'Tata Power Mumbai', 'BSES Rajdhani Delhi', 'MSEDCL Maharashtra'],
+  Water: ['BWSSB Bengaluru Water', 'Delhi Jal Board', 'BMC Mumbai Water'],
+  Gas: ['Mahanagar Gas (MGL)', 'Indraprastha Gas (IGL)', 'Adani Total Gas'],
+  Broadband: ['Airtel Xstream Fiber', 'ACT Fibernet', 'JioFiber Broadband'],
+  'Mobile Recharge': ['Jio Postpaid & Prepaid', 'Airtel Postpaid', 'Vi Max Postpaid'],
+  DTH: ['Tata Play DTH', 'Airtel Digital TV', 'DishTV'],
+  Loans: ['HDFC Home Loan EMI', 'Bajaj Finserv Personal Loan', 'ICICI Auto Loan', 'SBI Education Loan'],
+  Insurance: ['Tata AIA Life', 'HDFC ERGO Health', 'LIC India'],
+  FASTag: ['NHAI IHMCL FASTag', 'HDFC Bank FASTag', 'ICICI Bank FASTag'],
+  Rent: ['Prestige Shantiniketan', 'DLF CyberHomes', 'Landlord UPI / Bank'],
+};
+
+interface RevealedCardData {
+  cardId: string;
+  formattedNumber: string;
+  cvv: string;
+  expiry: string;
+  syntheticNotice: string;
+}
+
+export const CardsScreen: React.FC = () => {
+  const {
+    state,
+    subRoute,
+    openRoute,
+    goBack,
+    setActiveTab,
+    replaceServerState,
+    reconcilePendingTransaction,
+    toggleCardSettingWithOtp,
+    showToast,
+  } = useApp();
+
+  const [selectedCardId, setSelectedCardId] = useState<string>(state.linkedCards[0]?.id || '');
+
+  // Card Reveal & OTP-gated Card Control state
+  const [revealedCard, setRevealedCard] = useState<RevealedCardData | null>(null);
+  const [revealingCard, setRevealingCard] = useState(false);
+  const [otpControlSheet, setOtpControlSheet] = useState<{
+    cardId: string;
+    setting: 'autopayEnabled' | 'cardFrozen' | 'internationalEnabled';
+    label: string;
+  } | null>(null);
+  const [otpSessionId, setOtpSessionId] = useState('');
+  const [otpInput, setOtpInput] = useState('');
+  const [otpHint, setOtpHint] = useState('');
+  const [otpAuthMode, setOtpAuthMode] = useState<'development' | 'external_adapter'>('development');
+  const [otpResendTimer, setOtpResendTimer] = useState(0);
+  const [otpBusy, setOtpBusy] = useState(false);
+  const [otpError, setOtpError] = useState('');
+
+  // Bill Payment State
+  const [billCategory, setBillCategory] = useState<BillCategory>('Credit Card');
+  const [loansSubTab, setLoansSubTab] = useState<'emi' | 'offers'>('emi');
+  const [loanCalcAmount, setLoanCalcAmount] = useState<number>(200000);
+  const [loanCalcTenure, setLoanCalcTenure] = useState<number>(12);
+  const [appliedLoanId, setAppliedLoanId] = useState<string | null>(null);
+
+  const [billerName, setBillerName] = useState<string>('HDFC Bank');
+  const [consumerNumber, setConsumerNumber] = useState<string>('KA-BLR-88291');
+  const [targetCardId, setTargetCardId] = useState<string>(state.linkedCards[0]?.id || '');
+  const [selectedBillId, setSelectedBillId] = useState<string | null>(null);
+  const [fetchedBill, setFetchedBill] = useState<FetchedBill | null>(null);
+  const [fetchingBill, setFetchingBill] = useState(false);
+  const [customAmount, setCustomAmount] = useState<string>('');
+  const [paymentMethod, setPaymentMethod] = useState<'UPI' | 'NetBanking' | 'Debit Card' | 'Autopay'>('UPI');
+  const [sourceBankId, setSourceBankId] = useState<string>(
+    state.bankAccounts.find((b) => b.isPrimary && b.accountType === 'Savings')?.id ||
+      state.bankAccounts[0]?.id ||
+      ''
+  );
+  const [simulateOutcome, setSimulateOutcome] = useState<TransactionStatus>('Success');
+  const [authOpen, setAuthOpen] = useState(false);
+  const [paymentResult, setPaymentResult] = useState<PaymentResultData | null>(null);
+
+  useEffect(() => {
+    setRevealedCard(null);
+    if (subRoute.view === 'bill-pay') {
+      const cat = subRoute.preselectedCategory ?? 'Credit Card';
+      setBillCategory(cat);
+      setPaymentResult(null);
+      if (subRoute.preselectedCardId) {
+        setTargetCardId(subRoute.preselectedCardId);
+        setSelectedBillId(null);
+        const card = state.linkedCards.find((c) => c.id === subRoute.preselectedCardId);
+        if (card) {
+          setBillerName(`${card.bankName} ${card.cardName}`);
+          setConsumerNumber(`•••• ${card.lastFour}`);
+          setCustomAmount(String(card.currentDue));
+          setFetchedBill({
+            billId: null,
+            billerName: `${card.bankName} ${card.cardName}`,
+            customerName: card.holderName,
+            consumerNumber: `•••• ${card.lastFour}`,
+            dueAmount: card.currentDue,
+            dueDate: card.dueDate,
+            dueLabel: card.dueLabel,
+            dueLabelHi: card.dueLabelHi || card.dueLabel,
+            billPeriod: 'Current Statement',
+            status: card.currentDue === 0 ? 'PAID' : 'UNPAID',
+          });
+        }
+      } else if (subRoute.preselectedBillId) {
+        const matched = state.utilityBills.find((b) => b.id === subRoute.preselectedBillId);
+        if (matched) {
+          setBillCategory(matched.category);
+          setBillerName(matched.billerName);
+          setConsumerNumber(matched.consumerNumber);
+          setSelectedBillId(matched.id);
+          setCustomAmount(String(matched.billAmount));
+          setFetchedBill({
+            billId: matched.id,
+            billerName: matched.billerName,
+            customerName: matched.customerName,
+            consumerNumber: matched.consumerNumber,
+            dueAmount: matched.billAmount,
+            dueDate: matched.dueDate,
+            dueLabel: matched.dueLabel,
+            dueLabelHi: matched.dueLabelHi,
+            billPeriod: matched.billPeriod,
+            status: matched.status,
+          });
+        }
+      } else {
+        setSelectedBillId(null);
+        const matchingUtility = state.utilityBills.find((b) => b.category === cat && b.status !== 'PAID');
+        if (matchingUtility) {
+          setBillerName(matchingUtility.billerName);
+          setConsumerNumber(matchingUtility.consumerNumber);
+          setSelectedBillId(matchingUtility.id);
+          setCustomAmount(String(matchingUtility.billAmount));
+          setFetchedBill({
+            billId: matchingUtility.id,
+            billerName: matchingUtility.billerName,
+            customerName: matchingUtility.customerName,
+            consumerNumber: matchingUtility.consumerNumber,
+            dueAmount: matchingUtility.billAmount,
+            dueDate: matchingUtility.dueDate,
+            dueLabel: matchingUtility.dueLabel,
+            dueLabelHi: matchingUtility.dueLabelHi,
+            billPeriod: matchingUtility.billPeriod,
+            status: matchingUtility.status,
+          });
+        } else {
+          setBillerName(BILLERS_BY_CATEGORY[cat][0]);
+          setFetchedBill(null);
+          setCustomAmount('');
+        }
+      }
+    } else if (subRoute.view === 'card-detail') {
+      setSelectedCardId(subRoute.cardId);
+    }
+  }, [subRoute, state.linkedCards, state.utilityBills]);
+
+  const activeCard: CreditCard | undefined = state.linkedCards.find((c) => c.id === selectedCardId) || state.linkedCards[0];
+
+  const handleToggleRevealCard = async (cardId: string) => {
+    if (revealedCard && revealedCard.cardId === cardId) {
+      setRevealedCard(null);
+      return;
+    }
+    setRevealingCard(true);
+    try {
+      const res = await apiFetch<RevealedCardData>(`/api/cards/${cardId}/reveal`, { method: 'POST' });
+      setRevealedCard(res);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to retrieve card credentials', 'crimson');
+    } finally {
+      setRevealingCard(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!otpControlSheet || otpResendTimer <= 0) return;
+    const timer = setInterval(() => setOtpResendTimer((t) => Math.max(0, t - 1)), 1000);
+    return () => clearInterval(timer);
+  }, [otpControlSheet, otpResendTimer]);
+
+  const requestCardControlOtp = async () => {
+    setOtpInput('');
+    setOtpError('');
+    setOtpHint('');
+    setOtpBusy(true);
+    const res = await authService.sendOtp(state.userProfile.mobile, 'card_control');
+    setOtpBusy(false);
+    setOtpAuthMode(res.authMode);
+    if (!res.success || !res.otpSessionId) {
+      if (res.resendAfterSeconds > 0) {
+        setOtpResendTimer(res.resendAfterSeconds);
+      }
+      setOtpError(res.message);
+      return;
+    }
+    setOtpSessionId(res.otpSessionId);
+    setOtpResendTimer(res.resendAfterSeconds || 60);
+    if (res.authMode === 'development' && res.devOtp) {
+      setOtpHint(res.devOtp);
+    }
+  };
+
+  const handleStartOtpCardControl = async (
+    cardId: string,
+    setting: 'autopayEnabled' | 'cardFrozen' | 'internationalEnabled',
+    label: string
+  ) => {
+    setOtpControlSheet({ cardId, setting, label });
+    await requestCardControlOtp();
+  };
+
+  const handleConfirmOtpCardControl = async () => {
+    if (!otpControlSheet || otpInput.length !== 6) {
+      setOtpError('Enter the 6-digit verification OTP.');
+      return;
+    }
+    setOtpBusy(true);
+    setOtpError('');
+    try {
+      await toggleCardSettingWithOtp({
+        cardId: otpControlSheet.cardId,
+        setting: otpControlSheet.setting,
+        otpSessionId,
+        otp: otpInput,
+      });
+      setOtpControlSheet(null);
+      setOtpInput('');
+      setOtpHint('');
+    } catch (err) {
+      setOtpError(err instanceof Error ? err.message : 'Invalid or expired OTP');
+    } finally {
+      setOtpBusy(false);
+    }
+  };
+
+  const handleFetchBill = async () => {
+    setFetchingBill(true);
+    setFetchedBill(null);
+    try {
+      const res = await paymentService.fetchBill(billCategory, billerName, consumerNumber);
+      setFetchedBill(res);
+      setSelectedBillId(res.billId);
+      setCustomAmount(String(res.dueAmount));
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not fetch bill from BBPS', 'crimson');
+    } finally {
+      setFetchingBill(false);
+    }
+  };
+
+  const payAmount = Number(customAmount) || 0;
+  const cashbackEval = evaluateBillCashback(
+    billCategory,
+    payAmount,
+    state.cashbackMerchants,
+    state.cashbackOptimiser.remainingCap
+  );
+
+  const selectedSourceBank =
+    state.bankAccounts.find((b) => b.id === sourceBankId) ||
+    state.bankAccounts.find((b) => b.accountType === 'Savings') ||
+    state.bankAccounts[0];
+
+  const handleAuthorizeBillPayment = async () => {
+    const amountNum = Number(customAmount);
+    if (!Number.isFinite(amountNum) || amountNum <= 0) {
+      showToast('Enter a valid payment amount', 'crimson');
+      return;
+    }
+    const sourceLabel = selectedSourceBank
+      ? `${paymentMethod} · ${selectedSourceBank.bankName} ${selectedSourceBank.maskedAccount}`
+      : paymentMethod;
+
+    setAuthOpen(false);
+    setPaymentResult({
+      phase: 'PROCESSING',
+      status: 'Pending',
+      title: billCategory === 'Credit Card' ? billerName : `${billerName} (${billCategory})`,
+      subtitle: `${billCategory} · ${consumerNumber}`,
+      amount: amountNum,
+      referenceId: 'Processing...',
+      timestamp: 'Now',
+      paymentSource: sourceLabel,
+      cashbackEarned: 0,
+      message: 'Authorizing with BBPS and linked bank...',
+    });
+
+    const idempotencyKey = `bill-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const res = await paymentService.executeBillPayment({
+      category: billCategory,
+      billerName,
+      consumerNumber,
+      cardId: billCategory === 'Credit Card' ? targetCardId : undefined,
+      billId: selectedBillId,
+      sourceBankId: selectedSourceBank?.id || '',
+      paymentMethod,
+      amount: amountNum,
+      simulateOutcome,
+      idempotencyKey,
+    });
+
+    if (res.state) {
+      replaceServerState(res.state);
+    }
+
+    setPaymentResult({
+      transactionId: res.transactionId,
+      phase: 'DONE',
+      status: res.status,
+      title: billCategory === 'Credit Card' ? billerName : `${billerName} (${billCategory})`,
+      subtitle: `${billCategory} · ${consumerNumber}`,
+      amount: res.amount || amountNum,
+      referenceId: res.referenceId,
+      timestamp: res.timestamp,
+      paymentSource: sourceLabel,
+      cashbackEarned: res.cashbackEarned || 0,
+      coinsEarned: res.coinsEarned || 0,
+      message: res.message,
+    });
+  };
+
+  // Monthly EMI helper for RUPYO Loan Offers
+  const monthlyRate = 0.1199 / 12;
+  const estimatedEmi = Math.round(
+    (loanCalcAmount * monthlyRate * Math.pow(1 + monthlyRate, loanCalcTenure)) /
+      (Math.pow(1 + monthlyRate, loanCalcTenure) - 1)
+  );
+
+  // SUB-VIEW: Bill Payment & Loans Flow (SCR-07B)
+  if (subRoute.view === 'bill-pay') {
+    const payCard = state.linkedCards.find((c) => c.id === targetCardId);
+
+    if (paymentResult) {
+      return (
+        <div className="px-4 pt-4 pb-28">
+          <PaymentResultView
+            result={paymentResult}
+            language={state.language}
+            onDone={() => {
+              setPaymentResult(null);
+              goBack();
+            }}
+            onReturnHome={() => {
+              setPaymentResult(null);
+              setActiveTab('home');
+            }}
+            onRetry={() => {
+              setPaymentResult(null);
+              setSimulateOutcome('Success');
+              setAuthOpen(true);
+            }}
+            onReconcile={
+              paymentResult.transactionId && paymentResult.status === 'Pending'
+                ? async (outcome) => {
+                    await reconcilePendingTransaction(paymentResult.transactionId!, outcome);
+                    setPaymentResult((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            status: outcome,
+                            message:
+                              outcome === 'Success'
+                                ? 'Settlement confirmed with biller — no duplicate debit occurred.'
+                                : 'Pending hold released back to your available bank balance.',
+                          }
+                        : null
+                    );
+                  }
+                : undefined
+            }
+            onShareFeedback={(msg) => showToast(msg, 'emerald')}
+          />
+        </div>
+      );
+    }
+
+    return (
+      <div className="px-4 pt-4 pb-28 space-y-5">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={goBack}
+            aria-label="Back to cards"
+            className="min-w-[48px] min-h-[48px] -ml-2 flex items-center justify-center rounded-xl text-[var(--rupyo-text)] hover:bg-[var(--rupyo-surface-hover)]"
+          >
+            <ArrowLeft className="w-5 h-5" />
+          </button>
+          <div>
+            <h1 className="text-lg font-bold text-[var(--rupyo-text)]">Utility, Loans &amp; BBPS</h1>
+            <p className="text-xs text-[var(--rupyo-muted)]">Select bills earn instant ₹ cashback + 1:1 Coins</p>
+          </div>
+        </div>
+
+        {/* Category Selector across all 11 BBPS categories */}
+        <div className="flex gap-2 overflow-x-auto no-scrollbar pb-1">
+          {BILL_CATEGORIES.map((cat) => {
+            const Icon = cat.icon;
+            const active = billCategory === cat.id;
+            return (
+              <button
+                key={cat.id}
+                type="button"
+                onClick={() => {
+                  setBillCategory(cat.id);
+                  setSelectedBillId(null);
+                  if (cat.id === 'Credit Card' && state.linkedCards[0]) {
+                    const c = state.linkedCards[0];
+                    setTargetCardId(c.id);
+                    setBillerName(`${c.bankName} ${c.cardName}`);
+                    setConsumerNumber(`•••• ${c.lastFour}`);
+                    setCustomAmount(String(c.currentDue));
+                    setFetchedBill({
+                      billId: null,
+                      billerName: `${c.bankName} ${c.cardName}`,
+                      customerName: c.holderName,
+                      consumerNumber: `•••• ${c.lastFour}`,
+                      dueAmount: c.currentDue,
+                      dueDate: c.dueDate,
+                      dueLabel: c.dueLabel,
+                      dueLabelHi: c.dueLabelHi || c.dueLabel,
+                      billPeriod: 'Current Statement',
+                      status: c.currentDue === 0 ? 'PAID' : 'UNPAID',
+                    });
+                  } else {
+                    const pendingMatch = state.utilityBills.find((b) => b.category === cat.id && b.status !== 'PAID');
+                    if (pendingMatch) {
+                      setBillerName(pendingMatch.billerName);
+                      setConsumerNumber(pendingMatch.consumerNumber);
+                      setSelectedBillId(pendingMatch.id);
+                      setCustomAmount(String(pendingMatch.billAmount));
+                      setFetchedBill({
+                        billId: pendingMatch.id,
+                        billerName: pendingMatch.billerName,
+                        customerName: pendingMatch.customerName,
+                        consumerNumber: pendingMatch.consumerNumber,
+                        dueAmount: pendingMatch.billAmount,
+                        dueDate: pendingMatch.dueDate,
+                        dueLabel: pendingMatch.dueLabel,
+                        dueLabelHi: pendingMatch.dueLabelHi,
+                        billPeriod: pendingMatch.billPeriod,
+                        status: pendingMatch.status,
+                      });
+                    } else {
+                      setBillerName(BILLERS_BY_CATEGORY[cat.id][0]);
+                      setFetchedBill(null);
+                      setCustomAmount('');
+                    }
+                  }
+                }}
+                className={`shrink-0 min-w-[78px] min-h-[58px] px-2.5 py-2 rounded-xl border text-[11px] font-medium flex flex-col items-center justify-center gap-1 transition-colors ${
+                  active
+                    ? 'bg-[var(--rupyo-surface)] border-[var(--rupyo-accent)] text-[var(--rupyo-text)]'
+                    : 'bg-[var(--rupyo-inset)] border-[var(--rupyo-border)] text-[var(--rupyo-muted)] hover:text-[var(--rupyo-text)]'
+                }`}
+              >
+                <Icon className={`w-4 h-4 ${active ? 'text-[var(--rupyo-accent)]' : ''}`} />
+                <span className="truncate max-w-full">{cat.id}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Loans Dual Switch: Pay Loan EMI vs RUPYO Loan Offers */}
+        {billCategory === 'Loans' && (
+          <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[var(--rupyo-inset)] border border-[var(--rupyo-border)]">
+            <button
+              type="button"
+              onClick={() => setLoansSubTab('emi')}
+              className={`min-h-[42px] rounded-lg text-xs font-semibold transition-colors ${
+                loansSubTab === 'emi' ? 'bg-[var(--rupyo-surface)] text-[var(--rupyo-accent)]' : 'text-[var(--rupyo-muted)]'
+              }`}
+            >
+              Pay Loan EMI (BBPS)
+            </button>
+            <button
+              type="button"
+              onClick={() => setLoansSubTab('offers')}
+              className={`min-h-[42px] rounded-lg text-xs font-semibold transition-colors ${
+                loansSubTab === 'offers' ? 'bg-[var(--rupyo-surface)] text-[var(--rupyo-accent)]' : 'text-[var(--rupyo-muted)]'
+              }`}
+            >
+              RUPYO Loan Offers
+            </button>
+          </div>
+        )}
+
+        {billCategory === 'Loans' && loansSubTab === 'offers' ? (
+          <div className="space-y-4">
+            <NeoCard className="p-4 space-y-4">
+              <div>
+                <p className="text-xs font-medium text-[var(--rupyo-accent)]">750+ Pre-Approved Estimator</p>
+                <h2 className="text-base font-bold text-[var(--rupyo-text)] mt-0.5">Credit Line Calculator</h2>
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex justify-between text-xs">
+                  <span className="text-[var(--rupyo-muted)]">Loan Amount</span>
+                  <span className="font-mono-tabular font-semibold text-[var(--rupyo-text)]">
+                    {formatINR(loanCalcAmount)}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={50000}
+                  max={500000}
+                  step={25000}
+                  value={loanCalcAmount}
+                  onChange={(e) => setLoanCalcAmount(Number(e.target.value))}
+                  aria-label="Loan amount slider"
+                  className="w-full accent-[#00E54F]"
+                />
+              </div>
+
+              <div className="flex gap-2">
+                {[6, 12, 24, 36].map((months) => (
+                  <button
+                    key={months}
+                    type="button"
+                    onClick={() => setLoanCalcTenure(months)}
+                    className={`flex-1 min-h-[40px] rounded-xl text-xs font-medium border ${
+                      loanCalcTenure === months
+                        ? 'bg-[var(--rupyo-surface)] border-[var(--rupyo-accent)] text-[var(--rupyo-accent)]'
+                        : 'bg-[var(--rupyo-inset)] border-[var(--rupyo-border)] text-[var(--rupyo-muted)]'
+                    }`}
+                  >
+                    {months}m
+                  </button>
+                ))}
+              </div>
+
+              <div className="p-3.5 rounded-2xl neo-inset flex items-center justify-between">
+                <div>
+                  <p className="text-xs text-[var(--rupyo-muted)]">Estimated Monthly EMI (11.99% p.a.)</p>
+                  <p className="text-xl font-bold font-mono-tabular text-[var(--rupyo-text)] mt-0.5">
+                    {formatINR(estimatedEmi)} / mo
+                  </p>
+                </div>
+                <span className="text-xs text-[var(--rupyo-accent)] font-medium">Zero Foreclosure</span>
+              </div>
+            </NeoCard>
+
+            {state.loanOffers.map((offer) => (
+              <NeoCard key={offer.id} className="p-4 space-y-3">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <p className="text-xs text-[var(--rupyo-accent)] font-medium">{offer.type}</p>
+                    <h3 className="text-base font-bold text-[var(--rupyo-text)]">{offer.title}</h3>
+                    <p className="text-xs text-[var(--rupyo-muted)] mt-0.5">{offer.highlight}</p>
+                  </div>
+                  <span className="text-sm font-bold font-mono-tabular text-[var(--rupyo-text)] shrink-0">
+                    Up to {formatINR(offer.maxAmount)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-xs text-[var(--rupyo-muted)] pt-2 border-t border-[var(--rupyo-border)]">
+                  <span>
+                    {offer.aprRange} · {offer.processingFee}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAppliedLoanId(offer.id);
+                      showToast(`Eligibility check reserved for ${offer.title}`, 'emerald');
+                    }}
+                    className="min-h-[40px] px-4 rounded-xl neo-button-volt text-xs font-semibold"
+                  >
+                    {appliedLoanId === offer.id ? 'Offer Reserved' : 'Check Offer'}
+                  </button>
+                </div>
+              </NeoCard>
+            ))}
+          </div>
+        ) : (
+          <>
+            <NeoCard className="p-4 space-y-4">
+              {billCategory === 'Credit Card' ? (
+                <div className="space-y-2">
+                  <label className="block text-xs font-medium text-[var(--rupyo-muted)]">Select Credit Card</label>
+                  <div className="space-y-2">
+                    {state.linkedCards.map((c) => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => {
+                          setTargetCardId(c.id);
+                          setSelectedBillId(null);
+                          setBillerName(`${c.bankName} ${c.cardName}`);
+                          setConsumerNumber(`•••• ${c.lastFour}`);
+                          setCustomAmount(String(c.currentDue));
+                          setFetchedBill({
+                            billId: null,
+                            billerName: `${c.bankName} ${c.cardName}`,
+                            customerName: c.holderName,
+                            consumerNumber: `•••• ${c.lastFour}`,
+                            dueAmount: c.currentDue,
+                            dueDate: c.dueDate,
+                            dueLabel: c.dueLabel,
+                            dueLabelHi: c.dueLabelHi || c.dueLabel,
+                            billPeriod: 'Current Statement',
+                            status: c.currentDue === 0 ? 'PAID' : 'UNPAID',
+                          });
+                        }}
+                        className={`w-full min-h-[54px] px-3.5 py-2.5 rounded-xl border flex items-center justify-between text-left ${
+                          targetCardId === c.id
+                            ? 'bg-[var(--rupyo-surface)] border-[var(--rupyo-accent)]'
+                            : 'bg-[var(--rupyo-inset)] border-[var(--rupyo-border)]'
+                        }`}
+                      >
+                        <div>
+                          <p className="text-sm font-medium text-[var(--rupyo-text)]">
+                            {c.bankName} {c.cardName}
+                          </p>
+                          <p className="text-xs text-[var(--rupyo-muted)] font-mono-tabular">
+                            •••• {c.lastFour} · {state.language === 'hi' ? c.dueLabelHi || c.dueLabel : c.dueLabel}
+                          </p>
+                        </div>
+                        <span className="text-sm font-bold font-mono-tabular text-[var(--rupyo-text)]">
+                          {formatINR(c.currentDue)}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <div className="space-y-1.5">
+                    <label className="block text-xs font-medium text-[var(--rupyo-muted)]" htmlFor="biller-select">
+                      Select {billCategory === 'Loans' ? 'Loan Lender' : 'Biller'}
+                    </label>
+                    <select
+                      id="biller-select"
+                      value={billerName}
+                      onChange={(e) => setBillerName(e.target.value)}
+                      className="w-full min-h-[48px] px-3.5 rounded-xl bg-[var(--rupyo-inset)] border border-[var(--rupyo-border)] text-sm text-[var(--rupyo-text)]"
+                    >
+                      {BILLERS_BY_CATEGORY[billCategory].map((b) => (
+                        <option key={b} value={b}>
+                          {b}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="block text-xs font-medium text-[var(--rupyo-muted)]" htmlFor="consumer-input">
+                      {billCategory === 'Loans' ? 'Loan Account Number' : 'Consumer / Account / Mobile Number'}
+                    </label>
+                    <input
+                      id="consumer-input"
+                      type="text"
+                      value={consumerNumber}
+                      onChange={(e) => setConsumerNumber(e.target.value)}
+                      className="w-full min-h-[48px] px-3.5 rounded-xl bg-[var(--rupyo-inset)] border border-[var(--rupyo-border)] text-sm font-mono-tabular text-[var(--rupyo-text)]"
+                    />
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={fetchingBill}
+                    onClick={handleFetchBill}
+                    className="w-full min-h-[48px] rounded-xl bg-[var(--rupyo-inset)] border border-[var(--rupyo-border)] text-sm font-medium text-[var(--rupyo-text)] hover:border-[var(--rupyo-accent)] transition-colors"
+                  >
+                    {fetchingBill
+                      ? 'Fetching Bill via BBPS...'
+                      : `Fetch Latest ${billCategory === 'Loans' ? 'EMI' : 'Bill'}`}
+                  </button>
+                </div>
+              )}
+
+              {fetchingBill && <SkeletonCardList count={1} />}
+
+              {fetchedBill && !fetchingBill && (
+                <div className="pt-2 border-t border-[var(--rupyo-border)] space-y-3">
+                  <div className="flex items-center justify-between text-xs text-[var(--rupyo-muted)]">
+                    <span>{fetchedBill.billPeriod}</span>
+                    <span>
+                      {state.language === 'hi' ? fetchedBill.dueLabelHi : fetchedBill.dueLabel} · {fetchedBill.dueDate}
+                    </span>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="block text-xs font-medium text-[var(--rupyo-muted)]" htmlFor="bill-amount-input">
+                      Payment Amount (₹)
+                    </label>
+                    <input
+                      id="bill-amount-input"
+                      type="number"
+                      min={1}
+                      value={customAmount}
+                      onChange={(e) => setCustomAmount(e.target.value)}
+                      className="w-full min-h-[50px] px-4 rounded-xl bg-[var(--rupyo-inset)] border border-[var(--rupyo-border)] text-xl font-bold font-mono-tabular text-[var(--rupyo-text)]"
+                    />
+                  </div>
+
+                  {/* Exact Cashback Eligibility Indicator */}
+                  <div
+                    className={`p-3 rounded-xl border flex items-center justify-between gap-2 text-xs ${
+                      cashbackEval.eligible
+                        ? 'bg-[#00E54F]/10 border-[#00E54F]/40 text-[var(--rupyo-accent)]'
+                        : 'neo-inset text-[var(--rupyo-muted)]'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <BadgePercent className="w-4 h-4 shrink-0" />
+                      <span className="leading-snug">
+                        {state.language === 'hi' && cashbackEval.ruleLabelHi
+                          ? cashbackEval.ruleLabelHi
+                          : cashbackEval.ruleLabel}
+                      </span>
+                    </div>
+                    {cashbackEval.eligible && (
+                      <span className="font-mono-tabular font-bold shrink-0">+{formatINR(cashbackEval.amount)}</span>
+                    )}
+                  </div>
+
+                  {billCategory === 'Credit Card' && payCard && payCard.currentDue > 0 && (
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setCustomAmount(String(payCard.currentDue))}
+                        className="flex-1 min-h-[44px] rounded-xl bg-[var(--rupyo-inset)] border border-[var(--rupyo-border)] text-xs font-medium text-[var(--rupyo-text)]"
+                      >
+                        Total Due ({formatINR(payCard.currentDue)})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCustomAmount(String(payCard.minDue))}
+                        className="flex-1 min-h-[44px] rounded-xl bg-[var(--rupyo-inset)] border border-[var(--rupyo-border)] text-xs font-medium text-[var(--rupyo-amber)]"
+                      >
+                        Min Due ({formatINR(payCard.minDue)})
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Funding Bank Account Selector */}
+                  <div className="space-y-1.5">
+                    <label className="block text-xs font-medium text-[var(--rupyo-muted)]" htmlFor="bill-bank-source">
+                      Debit From Linked Bank Account
+                    </label>
+                    <select
+                      id="bill-bank-source"
+                      value={selectedSourceBank?.id || ''}
+                      onChange={(e) => setSourceBankId(e.target.value)}
+                      className="w-full min-h-[48px] px-3.5 rounded-xl bg-[var(--rupyo-inset)] border border-[var(--rupyo-border)] text-xs text-[var(--rupyo-text)]"
+                    >
+                      {state.bankAccounts.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.bankName} ({b.maskedAccount}) · Available {formatINR(b.balance)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="space-y-2">
+                    <span className="block text-xs font-medium text-[var(--rupyo-muted)]">Payment Rail</span>
+                    <div className="grid grid-cols-2 gap-2">
+                      {(['UPI', 'NetBanking', 'Debit Card', 'Autopay'] as const).map((method) => (
+                        <button
+                          key={method}
+                          type="button"
+                          onClick={() => setPaymentMethod(method)}
+                          className={`min-h-[44px] px-3 rounded-xl border text-xs font-medium ${
+                            paymentMethod === method
+                              ? 'bg-[var(--rupyo-surface)] border-[var(--rupyo-accent)] text-[var(--rupyo-text)]'
+                              : 'bg-[var(--rupyo-inset)] border-[var(--rupyo-border)] text-[var(--rupyo-muted)]'
+                          }`}
+                        >
+                          {method}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Settlement Outcome Tester */}
+                  <div className="p-3 rounded-xl neo-inset flex items-center justify-between gap-2">
+                    <span className="text-xs text-[var(--rupyo-muted)]">Settlement Outcome:</span>
+                    <div className="flex gap-1.5">
+                      {(['Success', 'Pending', 'Failed'] as const).map((status) => (
+                        <button
+                          key={status}
+                          type="button"
+                          onClick={() => setSimulateOutcome(status)}
+                          className={`px-2.5 min-h-[34px] rounded-lg text-[11px] font-medium ${
+                            simulateOutcome === status
+                              ? 'bg-[var(--rupyo-surface)] text-[var(--rupyo-text)] border border-[var(--rupyo-accent)]'
+                              : 'text-[var(--rupyo-muted)]'
+                          }`}
+                        >
+                          {status}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </NeoCard>
+
+            {fetchedBill && payAmount > 0 && (
+              <button
+                type="button"
+                onClick={() => setAuthOpen(true)}
+                className="w-full min-h-[50px] rounded-xl neo-button-volt font-semibold text-sm"
+              >
+                Proceed to Pay {formatINR(payAmount)}
+              </button>
+            )}
+          </>
+        )}
+
+        <AuthorizationSheet
+          open={authOpen}
+          onClose={() => setAuthOpen(false)}
+          amount={payAmount}
+          title={`Authorize ${billCategory} Payment`}
+          subtitle={`${billerName} via ${paymentMethod}`}
+          onAuthorized={handleAuthorizeBillPayment}
+        />
+      </div>
+    );
+  }
+
+  // SUB-VIEW: Individual Card Details
+  if (subRoute.view === 'card-detail' && activeCard) {
+    const isRevealed = revealedCard && revealedCard.cardId === activeCard.id;
+
+    return (
+      <div className="px-4 pt-4 pb-28 space-y-5">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={goBack}
+              aria-label="Back to card stack"
+              className="min-w-[48px] min-h-[48px] -ml-2 flex items-center justify-center rounded-xl text-[var(--rupyo-text)] hover:bg-[var(--rupyo-surface-hover)]"
+            >
+              <ArrowLeft className="w-5 h-5" />
+            </button>
+            <div>
+              <h1 className="text-lg font-bold text-[var(--rupyo-text)]">
+                {activeCard.bankName} {activeCard.cardName}
+              </h1>
+              <p className="text-xs text-[var(--rupyo-muted)] font-mono-tabular">
+                {activeCard.network} · •••• {activeCard.lastFour}
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {/* Metallic Card Visual with Eye Toggle for Synthetic Number & CVV */}
+        <div
+          className={`rounded-3xl p-5 bg-gradient-to-br ${activeCard.gradientClass} border border-[#32323A] shadow-2xl space-y-5 text-[#F5F5F7]`}
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-sm font-semibold">{activeCard.bankName}</span>
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-mono-tabular text-[#A1A1AA]">{activeCard.network}</span>
+              <button
+                type="button"
+                disabled={revealingCard}
+                onClick={() => handleToggleRevealCard(activeCard.id)}
+                aria-label={isRevealed ? 'Hide card credentials' : 'Show card number and CVV'}
+                className="min-w-[38px] min-h-[38px] rounded-xl bg-white/10 border border-white/15 flex items-center justify-center text-[#F5F5F7]"
+              >
+                {isRevealed ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <p className="text-xs text-[#A1A1AA]">Card Number</p>
+            <p className="text-lg font-mono-tabular tracking-widest">
+              {isRevealed ? revealedCard.formattedNumber : `•••• •••• •••• ${activeCard.lastFour}`}
+            </p>
+            <div className="flex items-center gap-6 pt-1 text-xs">
+              <div>
+                <span className="text-[#A1A1AA]">Valid Thru </span>
+                <span className="font-mono-tabular font-semibold">
+                  {activeCard.expiryMonth}/{activeCard.expiryYear}
+                </span>
+              </div>
+              <div>
+                <span className="text-[#A1A1AA]">CVV </span>
+                <span className="font-mono-tabular font-semibold">{isRevealed ? revealedCard.cvv : '•••'}</span>
+              </div>
+            </div>
+            {isRevealed && (
+              <p className="text-[11px] text-[#7BFF00]/90 leading-snug pt-1">{revealedCard.syntheticNotice}</p>
+            )}
+          </div>
+
+          <div className="flex items-end justify-between pt-1">
+            <div>
+              <p className="text-xs text-[#A1A1AA]">Statement Due</p>
+              <p className="text-2xl font-bold font-mono-tabular">{formatINR(activeCard.currentDue)}</p>
+            </div>
+            <div className="text-right">
+              <p className="text-xs text-[#A1A1AA]">Utilization</p>
+              <p className="text-sm font-mono-tabular font-semibold text-[#7BFF00]">
+                {activeCard.utilizationPct}% of {formatINR(activeCard.creditLimit)}
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {activeCard.currentDue > 0 && (
+          <button
+            type="button"
+            onClick={() =>
+              openRoute({
+                view: 'bill-pay',
+                preselectedCategory: 'Credit Card',
+                preselectedCardId: activeCard.id,
+              })
+            }
+            className="w-full min-h-[50px] rounded-xl neo-button-volt font-semibold text-sm"
+          >
+            Pay Statement Now ({formatINR(activeCard.currentDue)})
+          </button>
+        )}
+
+        {/* Card Controls (OTP-Verified) */}
+        <NeoCard className="p-4 space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-semibold text-[var(--rupyo-text)]">Card Controls &amp; Autopay</h2>
+            <span className="text-[11px] text-[var(--rupyo-accent)] flex items-center gap-1">
+              <ShieldCheck className="w-3.5 h-3.5" />
+              <span>OTP Protected</span>
+            </span>
+          </div>
+
+          {[
+            {
+              setting: 'autopayEnabled' as const,
+              icon: RefreshCw,
+              title: 'RUPYO Smart Autopay',
+              desc: 'Automatically settle total due 24h before deadline',
+              checked: activeCard.autopayEnabled,
+            },
+            {
+              setting: 'cardFrozen' as const,
+              icon: Lock,
+              title: 'Temporary Card Freeze',
+              desc: 'Pause new domestic & online transactions',
+              checked: activeCard.cardFrozen,
+            },
+            {
+              setting: 'internationalEnabled' as const,
+              icon: Globe,
+              title: 'International Usage',
+              desc: 'Allow overseas POS and forex merchant billing',
+              checked: activeCard.internationalEnabled,
+            },
+          ].map((ctrl) => {
+            const Icon = ctrl.icon;
+            return (
+              <div
+                key={ctrl.title}
+                className="flex items-center justify-between gap-3 py-2 border-b border-[var(--rupyo-border)] last:border-0"
+              >
+                <div className="flex items-start gap-3">
+                  <Icon className="w-4 h-4 text-[var(--rupyo-muted)] mt-1 shrink-0" />
+                  <div>
+                    <p className="text-sm font-medium text-[var(--rupyo-text)]">{ctrl.title}</p>
+                    <p className="text-xs text-[var(--rupyo-muted)]">{ctrl.desc}</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={ctrl.checked}
+                  aria-label={ctrl.title}
+                  onClick={() => handleStartOtpCardControl(activeCard.id, ctrl.setting, ctrl.title)}
+                  className={`min-w-[48px] min-h-[28px] p-1 rounded-full transition-colors flex items-center shrink-0 ${
+                    ctrl.checked ? 'bg-[#00E54F] justify-end' : 'bg-[var(--rupyo-border)] justify-start'
+                  }`}
+                >
+                  <span className="w-5 h-5 rounded-full bg-white shadow" />
+                </button>
+              </div>
+            );
+          })}
+        </NeoCard>
+
+        {/* Recent Statement Transactions */}
+        <NeoCard className="p-4 space-y-3">
+          <h2 className="text-sm font-semibold text-[var(--rupyo-text)]">Recent Card Transactions</h2>
+          <div className="space-y-2.5">
+            {activeCard.recentSpends.map((item) => (
+              <div
+                key={item.id}
+                className="flex items-center justify-between py-2 border-b border-[var(--rupyo-border)] last:border-0"
+              >
+                <div>
+                  <p className="text-sm font-medium text-[var(--rupyo-text)]">{item.merchant}</p>
+                  <p className="text-xs text-[var(--rupyo-muted)]">
+                    {item.category} · {item.date}
+                    {item.flagged && <span className="text-[var(--rupyo-crimson)]"> · Shield Flagged</span>}
+                  </p>
+                </div>
+                <span className="text-sm font-mono-tabular font-semibold text-[var(--rupyo-text)]">
+                  {formatINR(item.amount)}
+                </span>
+              </div>
+            ))}
+          </div>
+        </NeoCard>
+
+        {/* OTP Verification Modal for Card Security Controls */}
+        <BottomSheet
+          open={Boolean(otpControlSheet)}
+          onClose={() => {
+            if (!otpBusy) setOtpControlSheet(null);
+          }}
+          title={`Verify OTP · ${otpControlSheet?.label || 'Card Control'}`}
+          subtitle={`Active 6-digit verification code for +91 ${state.userProfile.mobile} (5-min expiry)`}
+        >
+          <div className="space-y-4">
+            <div className="space-y-1.5">
+              <label className="block text-xs font-medium text-[var(--rupyo-muted)]" htmlFor="card-ctrl-otp">
+                Enter 6-Digit Verification OTP
+              </label>
+              <input
+                id="card-ctrl-otp"
+                type="text"
+                inputMode="numeric"
+                maxLength={6}
+                value={otpInput}
+                onChange={(e) => setOtpInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                placeholder="6-digit OTP"
+                className="w-full min-h-[48px] px-4 rounded-xl bg-[var(--rupyo-inset)] border border-[var(--rupyo-border)] text-lg font-mono-tabular tracking-[0.25em] text-[var(--rupyo-text)]"
+              />
+            </div>
+
+            {otpAuthMode === 'development' && otpHint && (
+              <div className="p-3.5 rounded-2xl bg-[#FFB800]/10 border border-[#FFB800]/45 space-y-1.5 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold tracking-wider uppercase text-[#FFB800]">
+                    Development-Only Verification Panel
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setOtpInput(otpHint)}
+                    className="font-semibold text-[var(--rupyo-accent)] hover:underline"
+                  >
+                    Use Code
+                  </button>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-[var(--rupyo-muted)]">Generated Server OTP:</span>
+                  <strong className="font-mono-tabular text-sm tracking-[0.18em] text-[var(--rupyo-text)]">
+                    {otpHint}
+                  </strong>
+                </div>
+                <p className="text-[11px] text-[var(--rupyo-muted)]">
+                  For development &amp; evaluation testing only. Never shown in production UI.
+                </p>
+              </div>
+            )}
+
+            <div className="flex items-center justify-between text-xs">
+              <span className="text-[var(--rupyo-muted)]">
+                {otpResendTimer > 0 ? `Resend available in ${otpResendTimer}s` : 'Max 5 attempts per OTP'}
+              </span>
+              <button
+                type="button"
+                disabled={otpBusy || otpResendTimer > 0}
+                onClick={() => void requestCardControlOtp()}
+                className="min-h-[36px] px-2 font-semibold text-[var(--rupyo-accent)] disabled:opacity-40"
+              >
+                Resend OTP
+              </button>
+            </div>
+
+            {otpError && <p className="text-xs text-[var(--rupyo-crimson)]">{otpError}</p>}
+
+            <button
+              type="button"
+              disabled={otpBusy || otpInput.length !== 6}
+              onClick={handleConfirmOtpCardControl}
+              className="w-full min-h-[48px] rounded-xl neo-button-volt font-semibold text-sm disabled:opacity-45"
+            >
+              {otpBusy ? 'Verifying OTP...' : 'Verify OTP & Update Setting'}
+            </button>
+          </div>
+        </BottomSheet>
+      </div>
+    );
+  }
+
+  const pendingUtilityBills = state.utilityBills.filter((b) => b.status !== 'PAID');
+
+  // ROOT VIEW: Vertical Card Stack + Pending BBPS Bills + Utility Launcher (SCR-07)
+  return (
+    <div className="px-4 pt-5 pb-28 space-y-5">
+      <div className="flex items-center justify-between">
+        <div>
+          <h1 className="text-xl font-bold text-[var(--rupyo-text)]">Your Card Vault</h1>
+          <p className="text-xs text-[var(--rupyo-muted)]">{state.linkedCards.length} active credit lines</p>
+        </div>
+        <button
+          type="button"
+          onClick={() => openRoute({ view: 'bill-pay', preselectedCategory: 'Loans' })}
+          className="min-h-[44px] px-3.5 rounded-xl bg-[var(--rupyo-surface)] border border-[var(--rupyo-border)] text-xs font-semibold text-[var(--rupyo-accent)] flex items-center gap-1.5"
+        >
+          <ReceiptText className="w-4 h-4" />
+          <span>Bills &amp; Loans</span>
+        </button>
+      </div>
+
+      {/* Vertical Card Stack */}
+      <div className="space-y-3">
+        {state.linkedCards.map((card) => {
+          const isPaid = card.currentDue === 0;
+          const isUrgent = card.dueStatus === 'OVERDUE' || card.dueStatus === 'DUE_TODAY' || card.urgentDaysLeft <= 3;
+
+          return (
+            <div
+              key={card.id}
+              className={`rounded-3xl p-5 bg-gradient-to-br ${card.gradientClass} border border-[#2F2F37] shadow-xl space-y-4 text-[#F5F5F7]`}
+            >
+              <button
+                type="button"
+                onClick={() => openRoute({ view: 'card-detail', cardId: card.id })}
+                className="w-full text-left space-y-4 focus-visible:outline-2 focus-visible:outline-[#7BFF00] rounded-xl"
+              >
+                <div className="flex items-center justify-between">
+                  <div>
+                    <p className="text-xs text-[#A1A1AA]">
+                      {card.bankName} · {card.network}
+                    </p>
+                    <h2 className="text-base font-bold mt-0.5">{card.cardName}</h2>
+                  </div>
+                  <div className="flex items-center gap-1.5 text-xs font-mono-tabular text-[#D4D4D8]">
+                    <span>•••• {card.lastFour}</span>
+                    <ChevronRight className="w-4 h-4 text-[#A1A1AA]" />
+                  </div>
+                </div>
+
+                <div className="flex items-end justify-between">
+                  <div>
+                    <p className="text-xs text-[#A1A1AA]">Total Due</p>
+                    <p className="text-2xl font-bold font-mono-tabular">{formatINR(card.currentDue)}</p>
+                  </div>
+                  <div className="text-right">
+                    <p
+                      className={`text-xs font-medium ${
+                        isPaid ? 'text-[#7BFF00]' : isUrgent ? 'text-[#FF3B30]' : 'text-[#FFB800]'
+                      }`}
+                    >
+                      {state.language === 'hi' ? card.dueLabelHi || card.dueLabel : card.dueLabel}
+                    </p>
+                    <p className="text-xs text-[#A1A1AA] font-mono-tabular mt-0.5">
+                      Exp {card.expiryMonth}/{card.expiryYear} · {card.utilizationPct}% used
+                    </p>
+                  </div>
+                </div>
+              </button>
+
+              <div className="pt-2 border-t border-white/10 flex items-center justify-between gap-3">
+                <span className="text-xs text-[#A1A1AA]">
+                  {card.autopayEnabled ? 'Autopay Active' : 'Manual Settlement'}
+                  {card.cardFrozen ? ' · Frozen' : ''}
+                </span>
+                {card.currentDue > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openRoute({
+                        view: 'bill-pay',
+                        preselectedCategory: 'Credit Card',
+                        preselectedCardId: card.id,
+                      })
+                    }
+                    className="min-h-[44px] px-4 rounded-xl neo-button-volt text-xs font-semibold"
+                  >
+                    Pay Now
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => openRoute({ view: 'card-detail', cardId: card.id })}
+                    className="min-h-[44px] px-4 rounded-xl bg-white/10 border border-white/15 text-xs font-medium text-[#7BFF00]"
+                  >
+                    View Details
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Upcoming Due Utility & Loan EMI Bills */}
+      {pendingUtilityBills.length > 0 && (
+        <NeoCard className="p-4 space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-semibold text-[var(--rupyo-text)]">Upcoming BBPS &amp; Loan Dues</h2>
+            <span className="text-xs text-[var(--rupyo-muted)]">{pendingUtilityBills.length} unpaid</span>
+          </div>
+          <div className="space-y-2">
+            {pendingUtilityBills.map((bill) => (
+              <button
+                key={bill.id}
+                type="button"
+                onClick={() =>
+                  openRoute({
+                    view: 'bill-pay',
+                    preselectedCategory: bill.category,
+                    preselectedBillId: bill.id,
+                  })
+                }
+                className="w-full p-3 rounded-xl neo-inset flex items-center justify-between gap-2 text-left hover:border hover:border-[var(--rupyo-accent)]"
+              >
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-[var(--rupyo-text)] truncate">
+                    {bill.billerName} · {bill.category}
+                  </p>
+                  <p
+                    className={`text-[11px] font-medium ${
+                      bill.dueStatus === 'OVERDUE' || bill.dueStatus === 'DUE_TODAY'
+                        ? 'text-[#FF3B30]'
+                        : 'text-[#FFB800]'
+                    }`}
+                  >
+                    {state.language === 'hi' ? bill.dueLabelHi : bill.dueLabel} · {bill.dueDate}
+                  </p>
+                </div>
+                <span className="text-sm font-bold font-mono-tabular text-[var(--rupyo-text)] shrink-0">
+                  {formatINR(bill.billAmount)}
+                </span>
+              </button>
+            ))}
+          </div>
+        </NeoCard>
+      )}
+
+      {/* Utility, Loans & BBPS Launcher */}
+      <NeoCard className="p-4 space-y-3">
+        <div className="flex items-center justify-between">
+          <h2 className="text-sm font-semibold text-[var(--rupyo-text)]">Utility, Loans &amp; BBPS</h2>
+          <span className="text-xs font-medium text-[var(--rupyo-accent)]">11 BBPS Categories</span>
+        </div>
+        <div className="grid grid-cols-3 gap-2">
+          {BILL_CATEGORIES.map((cat) => {
+            const Icon = cat.icon;
+            const hasCashback = cat.id === 'Credit Card' || cat.id === 'Electricity' || cat.id === 'Loans';
+            return (
+              <button
+                key={cat.id}
+                type="button"
+                onClick={() => openRoute({ view: 'bill-pay', preselectedCategory: cat.id })}
+                className="min-h-[64px] p-2 rounded-xl bg-[var(--rupyo-inset)] border border-[var(--rupyo-border)] hover:border-[var(--rupyo-accent)] flex flex-col items-center justify-center gap-1 text-xs text-[var(--rupyo-text)] transition-colors"
+              >
+                <Icon className="w-4 h-4 text-[var(--rupyo-accent)]" />
+                <span className="truncate max-w-full font-medium">{cat.id}</span>
+                {hasCashback && <span className="text-[10px] text-[var(--rupyo-accent)] leading-none">Cashback</span>}
+              </button>
+            );
+          })}
+        </div>
+      </NeoCard>
+    </div>
+  );
+};
