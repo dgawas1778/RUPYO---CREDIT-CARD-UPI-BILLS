@@ -11,7 +11,7 @@ import {
   redisTtl,
 } from './redisClient.ts';
 
-export type OtpPurpose = 'login' | 'signup' | 'card_control';
+export type OtpPurpose = 'login' | 'signup' | 'card_control' | 'email_verify';
 export type OtpAuthMode = 'development' | 'external_adapter';
 
 export interface OtpDispatchResult {
@@ -501,4 +501,428 @@ export async function verifyOtpSession(
   // Mark consumed immediately to prevent OTP reuse
   db.prepare(`UPDATE otp_sessions SET consumed = 1 WHERE id = ?`).run(row.id);
   return { verified: true, statusCode: 200, message: 'OTP verified successfully.' };
+}
+
+// ============================================================================
+// ISOLATED EMAIL VERIFICATION OTP (separate purpose & key space from mobile OTP)
+// ============================================================================
+
+export interface EmailOtpDispatchResult extends OtpDispatchResult {
+  maskedEmail?: string;
+  providerConfigured: boolean;
+}
+
+function buildEmailSubjectKey(userId: string, email: string): string {
+  return `email:${userId}:${email.trim().toLowerCase()}`;
+}
+
+function maskEmailServer(email: string): string {
+  const clean = email.trim();
+  const atIdx = clean.indexOf('@');
+  if (atIdx <= 0) return clean;
+  const local = clean.slice(0, atIdx);
+  const domain = clean.slice(atIdx);
+  if (local.length <= 2) return `${local[0] || ''}***${domain}`;
+  return `${local.slice(0, 2)}***${local.slice(-1)}${domain}`;
+}
+
+function isEmailProviderConfigured(): boolean {
+  // No external transactional email provider is configured in this MVP by default.
+  // Keeping this check explicit ensures production never fakes email delivery.
+  return Boolean((process.env.EMAIL_PROVIDER_API_KEY || '').trim() && (process.env.EMAIL_FROM || '').trim());
+}
+
+function emailRedisSessionKey(otpSessionId: string): string {
+  return `rupyo:email-otp:session:${otpSessionId}`;
+}
+
+function emailRedisActiveKey(subjectKey: string): string {
+  return `rupyo:email-otp:active:${subjectKey}`;
+}
+
+function emailRedisCooldownKey(subjectKey: string): string {
+  return `rupyo:email-otp:cooldown:${subjectKey}`;
+}
+
+export async function invalidateEmailOtpsForUser(
+  userId: string,
+  email: string,
+  db?: Database.Database | null
+): Promise<void> {
+  const subjectKey = buildEmailSubjectKey(userId, email);
+  if (isRedisConfigured()) {
+    const aKey = emailRedisActiveKey(subjectKey);
+    const prevId = await redisGet(aKey);
+    if (prevId) {
+      await redisDel(emailRedisSessionKey(prevId));
+    }
+    await redisDel(aKey);
+    await redisDel(emailRedisCooldownKey(subjectKey));
+    return;
+  }
+  if (db) {
+    db.prepare(`UPDATE otp_sessions SET consumed = 1 WHERE mobile = ? AND purpose = 'email_verify' AND consumed = 0`).run(
+      subjectKey
+    );
+  }
+}
+
+export async function requestEmailOtpSession(
+  userId: string,
+  email: string,
+  db?: Database.Database | null
+): Promise<EmailOtpDispatchResult> {
+  const normalizedEmail = email.trim().toLowerCase();
+  const maskedEmail = maskEmailServer(normalizedEmail);
+  const authMode = getOtpAuthMode();
+
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+    return {
+      success: false,
+      authMode,
+      providerConfigured: isEmailProviderConfigured(),
+      maskedEmail,
+      expiresInSeconds: 0,
+      resendAfterSeconds: 0,
+      statusCode: 400,
+      message: 'Enter a valid email address before requesting verification.',
+    };
+  }
+
+  // Production / non-demo mode: refuse fake success and never expose OTPs when no email provider is configured
+  if (!isDemoModeEnabled()) {
+    if (!isEmailProviderConfigured()) {
+      return {
+        success: false,
+        authMode: 'external_adapter',
+        providerConfigured: false,
+        maskedEmail,
+        expiresInSeconds: 0,
+        resendAfterSeconds: 0,
+        statusCode: 503,
+        message:
+          'Production email delivery provider is not configured. Email OTP cannot be sent in production mode (no OTP was exposed or logged). Configure EMAIL_PROVIDER_API_KEY and EMAIL_FROM, or enable DEMO_MODE=true for local academic testing.',
+      };
+    }
+    return {
+      success: false,
+      authMode: 'external_adapter',
+      providerConfigured: true,
+      maskedEmail,
+      expiresInSeconds: 0,
+      resendAfterSeconds: 0,
+      statusCode: 501,
+      message: 'Email provider adapter integration is pending deployment wiring. No OTP was exposed.',
+    };
+  }
+
+  const useRedis = isRedisConfigured();
+  if (!useRedis && isServerlessRuntime()) {
+    return {
+      success: false,
+      authMode,
+      providerConfigured: false,
+      maskedEmail,
+      expiresInSeconds: 0,
+      resendAfterSeconds: 0,
+      statusCode: 503,
+      message:
+        'Persistent OTP storage is not configured for serverless deployment. Add Redis environment variables to enable email verification.',
+    };
+  }
+
+  if (!useRedis && !db) {
+    return {
+      success: false,
+      authMode,
+      providerConfigured: false,
+      maskedEmail,
+      expiresInSeconds: 0,
+      resendAfterSeconds: 0,
+      statusCode: 500,
+      message: 'Database connection unavailable for email OTP storage.',
+    };
+  }
+
+  const subjectKey = buildEmailSubjectKey(userId, normalizedEmail);
+  const now = Date.now();
+  const otpSessionId = `eotp_${crypto.randomUUID()}`;
+  const otp = generateSecureOtp();
+  const otpHash = hashOtp(otp, otpSessionId);
+
+  if (useRedis) {
+    const cKey = emailRedisCooldownKey(subjectKey);
+    const aKey = emailRedisActiveKey(subjectKey);
+    const sKey = emailRedisSessionKey(otpSessionId);
+
+    const [existingCooldown, prevSessionId] = (await redisPipeline([
+      ['GET', cKey],
+      ['GET', aKey],
+    ])) as [string | null, string | null];
+
+    if (existingCooldown) {
+      const ttl = await redisTtl(cKey);
+      const waitSeconds = ttl > 0 ? ttl : RESEND_COOLDOWN_SECONDS;
+      return {
+        success: false,
+        authMode,
+        providerConfigured: false,
+        maskedEmail,
+        expiresInSeconds: 0,
+        resendAfterSeconds: waitSeconds,
+        statusCode: 429,
+        message: `Please wait ${waitSeconds}s before requesting another email OTP.`,
+      };
+    }
+
+    if (prevSessionId) {
+      const prevRaw = await redisGet(emailRedisSessionKey(prevSessionId));
+      if (prevRaw) {
+        try {
+          const prev = JSON.parse(prevRaw) as StoredOtpRecord;
+          prev.consumed = true;
+          await redisSet(emailRedisSessionKey(prevSessionId), JSON.stringify(prev), OTP_REDIS_RETENTION_SECONDS);
+        } catch {
+          await redisDel(emailRedisSessionKey(prevSessionId));
+        }
+      }
+    }
+
+    const record: StoredOtpRecord = {
+      id: otpSessionId,
+      mobile: subjectKey,
+      purpose: 'email_verify',
+      otpHash,
+      expiresAt: now + OTP_TTL_MS,
+      attempts: 0,
+      maxAttempts: MAX_OTP_ATTEMPTS,
+      consumed: false,
+      createdAt: now,
+    };
+
+    await redisPipeline([
+      ['SET', sKey, JSON.stringify(record), 'EX', OTP_REDIS_RETENTION_SECONDS],
+      ['SET', aKey, otpSessionId, 'EX', OTP_TTL_SECONDS],
+      ['SET', cKey, String(now), 'EX', RESEND_COOLDOWN_SECONDS],
+    ]);
+  } else {
+    const latest = db!
+      .prepare(
+        `SELECT created_at FROM otp_sessions WHERE mobile = ? AND purpose = 'email_verify' ORDER BY created_at DESC LIMIT 1`
+      )
+      .get(subjectKey) as { created_at: number } | undefined;
+
+    if (latest && now - latest.created_at < RESEND_COOLDOWN_MS) {
+      const waitSeconds = Math.ceil((RESEND_COOLDOWN_MS - (now - latest.created_at)) / 1000);
+      return {
+        success: false,
+        authMode,
+        providerConfigured: false,
+        maskedEmail,
+        expiresInSeconds: 0,
+        resendAfterSeconds: waitSeconds,
+        statusCode: 429,
+        message: `Please wait ${waitSeconds}s before requesting another email OTP.`,
+      };
+    }
+
+    db!
+      .prepare(`UPDATE otp_sessions SET consumed = 1 WHERE mobile = ? AND purpose = 'email_verify' AND consumed = 0`)
+      .run(subjectKey);
+
+    db!
+      .prepare(
+        `INSERT INTO otp_sessions (id, mobile, purpose, otp_hash, expires_at, attempts, max_attempts, consumed, created_at)
+         VALUES (?, ?, 'email_verify', ?, ?, 0, ?, 0, ?)`
+      )
+      .run(otpSessionId, subjectKey, otpHash, now + OTP_TTL_MS, MAX_OTP_ATTEMPTS, now);
+  }
+
+  console.info(`[RUPYO DEMO EMAIL OTP] user=${userId} email=${maskedEmail} session=${otpSessionId} otp=${otp}`);
+
+  return {
+    success: true,
+    otpSessionId,
+    authMode: 'development',
+    providerConfigured: false,
+    maskedEmail,
+    expiresInSeconds: OTP_TTL_SECONDS,
+    resendAfterSeconds: RESEND_COOLDOWN_SECONDS,
+    statusCode: 200,
+    message: 'Development email verification code generated (valid for 5 minutes).',
+    ...(isDemoModeEnabled() ? { devOtp: otp } : {}),
+  };
+}
+
+export async function verifyEmailOtpSession(
+  params: { otpSessionId: string; userId: string; email: string; otp: string },
+  db?: Database.Database | null
+): Promise<OtpVerificationResult> {
+  const { otpSessionId, userId, email, otp } = params;
+  const subjectKey = buildEmailSubjectKey(userId, email);
+
+  if (!otpSessionId || !otpSessionId.startsWith('eotp_')) {
+    return {
+      verified: false,
+      statusCode: 400,
+      message: 'Invalid or missing email verification session. Request a fresh OTP.',
+    };
+  }
+
+  if (!/^\d{6}$/.test(otp)) {
+    return { verified: false, statusCode: 400, message: 'Enter all 6 numeric digits.' };
+  }
+
+  const useRedis = isRedisConfigured();
+  if (!useRedis && isServerlessRuntime()) {
+    return {
+      verified: false,
+      statusCode: 503,
+      message: 'Persistent OTP storage is not configured for serverless deployment.',
+    };
+  }
+
+  if (useRedis) {
+    const sKey = emailRedisSessionKey(otpSessionId);
+    const raw = await redisGet(sKey);
+    if (!raw) {
+      return { verified: false, statusCode: 400, message: 'No active email OTP session found. Request a new code.' };
+    }
+    let row: StoredOtpRecord;
+    try {
+      row = JSON.parse(raw) as StoredOtpRecord;
+    } catch {
+      return { verified: false, statusCode: 400, message: 'Corrupted email OTP session. Request a new code.' };
+    }
+    if (row.mobile !== subjectKey || row.purpose !== 'email_verify') {
+      return {
+        verified: false,
+        statusCode: 403,
+        message: 'Email OTP does not match this account or email address.',
+      };
+    }
+    if (row.consumed) {
+      return {
+        verified: false,
+        statusCode: 400,
+        message: 'This OTP has already been used or invalidated. Request a new code.',
+      };
+    }
+    if (Date.now() > row.expiresAt) {
+      row.consumed = true;
+      await redisSet(sKey, JSON.stringify(row), 60);
+      return { verified: false, statusCode: 400, message: 'OTP expired after 5 minutes. Request a new code.' };
+    }
+    if (row.attempts >= row.maxAttempts) {
+      row.consumed = true;
+      await redisSet(sKey, JSON.stringify(row), 60);
+      return {
+        verified: false,
+        statusCode: 400,
+        message: 'Maximum 5 verification attempts exceeded. Request a new OTP.',
+      };
+    }
+    const candidateHash = hashOtp(otp, row.id);
+    const aBuf = Buffer.from(candidateHash, 'hex');
+    const bBuf = Buffer.from(row.otpHash, 'hex');
+    const matches = aBuf.length === bBuf.length && crypto.timingSafeEqual(aBuf, bBuf);
+    if (!matches) {
+      row.attempts += 1;
+      if (row.attempts >= row.maxAttempts) row.consumed = true;
+      const remaining = Math.max(0, row.maxAttempts - row.attempts);
+      await redisSet(sKey, JSON.stringify(row), OTP_REDIS_RETENTION_SECONDS);
+      return {
+        verified: false,
+        statusCode: 400,
+        remainingAttempts: remaining,
+        message:
+          remaining === 0
+            ? 'Incorrect OTP. Maximum 5 attempts reached — please request a new OTP.'
+            : `Incorrect OTP. ${remaining} attempt${remaining === 1 ? '' : 's'} remaining.`,
+      };
+    }
+    row.consumed = true;
+    await redisPipeline([
+      ['SET', sKey, JSON.stringify(row), 'EX', 60],
+      ['DEL', emailRedisActiveKey(subjectKey)],
+    ]);
+    return { verified: true, statusCode: 200, message: 'Email verified successfully.' };
+  }
+
+  if (!db) {
+    return { verified: false, statusCode: 500, message: 'Database connection unavailable for email OTP verification.' };
+  }
+
+  const row = db
+    .prepare(
+      `SELECT id, mobile, purpose, otp_hash, expires_at, attempts, max_attempts, consumed
+       FROM otp_sessions
+       WHERE id = ?`
+    )
+    .get(otpSessionId) as
+    | {
+        id: string;
+        mobile: string;
+        purpose: string;
+        otp_hash: string;
+        expires_at: number;
+        attempts: number;
+        max_attempts: number;
+        consumed: number;
+      }
+    | undefined;
+
+  if (!row) {
+    return { verified: false, statusCode: 400, message: 'No active email OTP session found. Request a new code.' };
+  }
+  if (row.mobile !== subjectKey || row.purpose !== 'email_verify') {
+    return {
+      verified: false,
+      statusCode: 403,
+      message: 'Email OTP does not match this account or email address.',
+    };
+  }
+  if (row.consumed) {
+    return {
+      verified: false,
+      statusCode: 400,
+      message: 'This OTP has already been used or invalidated. Request a new code.',
+    };
+  }
+  if (Date.now() > row.expires_at) {
+    db.prepare(`UPDATE otp_sessions SET consumed = 1 WHERE id = ?`).run(row.id);
+    return { verified: false, statusCode: 400, message: 'OTP expired after 5 minutes. Request a new code.' };
+  }
+  if (row.attempts >= row.max_attempts) {
+    db.prepare(`UPDATE otp_sessions SET consumed = 1 WHERE id = ?`).run(row.id);
+    return {
+      verified: false,
+      statusCode: 400,
+      message: 'Maximum 5 verification attempts exceeded. Request a new OTP.',
+    };
+  }
+
+  const candidateHash = hashOtp(otp, row.id);
+  const aBuf = Buffer.from(candidateHash, 'hex');
+  const bBuf = Buffer.from(row.otp_hash, 'hex');
+  const matches = aBuf.length === bBuf.length && crypto.timingSafeEqual(aBuf, bBuf);
+
+  if (!matches) {
+    const nextAttempts = row.attempts + 1;
+    const locked = nextAttempts >= row.max_attempts ? 1 : 0;
+    db.prepare(`UPDATE otp_sessions SET attempts = ?, consumed = ? WHERE id = ?`).run(nextAttempts, locked, row.id);
+    const remaining = Math.max(0, row.max_attempts - nextAttempts);
+    return {
+      verified: false,
+      statusCode: 400,
+      remainingAttempts: remaining,
+      message:
+        remaining === 0
+          ? 'Incorrect OTP. Maximum 5 attempts reached — please request a new OTP.'
+          : `Incorrect OTP. ${remaining} attempt${remaining === 1 ? '' : 's'} remaining.`,
+    };
+  }
+
+  db.prepare(`UPDATE otp_sessions SET consumed = 1 WHERE id = ?`).run(row.id);
+  return { verified: true, statusCode: 200, message: 'Email verified successfully.' };
 }

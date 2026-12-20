@@ -131,7 +131,7 @@ export const ProtectScreen: React.FC = () => {
               cy="50"
               r="44"
               fill="none"
-              stroke="#00E54F"
+              stroke="var(--rupyo-accent)"
               strokeWidth="8"
               strokeLinecap="round"
               strokeDasharray={circumference}
@@ -169,12 +169,12 @@ export const ProtectScreen: React.FC = () => {
                   state.language === 'hi' && alert.disputeDraftHi ? alert.disputeDraftHi : alert.disputeDraft
                 );
               }}
-              className={`w-full p-4 rounded-2xl neo-card text-left space-y-2 transition-colors ${
+              className={`w-full p-4 rounded-[14px] neo-card text-left space-y-2 transition-colors ${
                 alert.resolved
                   ? 'opacity-65'
                   : alert.severity === 'crimson'
-                  ? 'border-[#FF3B30]/45'
-                  : 'border-[#FFB800]/45'
+                  ? 'border-[var(--rupyo-crimson)]/40'
+                  : 'border-[var(--rupyo-amber)]/40'
               }`}
             >
               <div className="flex items-start justify-between gap-3">

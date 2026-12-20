@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { INITIAL_PREAUTH_STATE } from '../data/mockData';
 import { apiFetch, getAuthToken, setAuthToken } from '../services/apiClient';
+import { paymentService, PaymentStatusCheckResult } from '../services/paymentService';
 import {
   AppState,
   BillCategory,
@@ -80,7 +81,8 @@ interface AppContextValue {
   // Notifications
   markNotificationRead: (notifId: string) => Promise<void>;
   markAllNotificationsRead: () => Promise<void>;
-  // Pending Reconciliation
+  // Pending Status Check & Legacy Reconciliation
+  checkPendingTransactionStatus: (txnId: string) => Promise<PaymentStatusCheckResult>;
   reconcilePendingTransaction: (txnId: string, outcome: 'Success' | 'Failed') => Promise<void>;
   // Convenience status helper
   lastOutcomeRefreshPending: (status: TransactionStatus) => void;
@@ -490,6 +492,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     showToast('All notifications marked as read', 'emerald');
   }, [showToast]);
 
+  const checkPendingTransactionStatus = useCallback(
+    async (txnId: string): Promise<PaymentStatusCheckResult> => {
+      const res = await paymentService.checkPaymentStatus(txnId);
+      if (res.state) {
+        setState(res.state);
+      }
+      if (res.status === 'Success') {
+        showToast(res.reason || 'Payment confirmed settled.', 'emerald');
+      } else if (res.status === 'Failed') {
+        showToast(res.reason || 'Payment failed; hold released.', 'amber');
+      }
+      return res;
+    },
+    [showToast]
+  );
+
   const reconcilePendingTransaction = useCallback(
     async (txnId: string, outcome: 'Success' | 'Failed') => {
       const res = await apiFetch<{ ok: boolean; status: string; state: AppState }>(
@@ -558,6 +576,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         redeemVoucher,
         markNotificationRead,
         markAllNotificationsRead,
+        checkPendingTransactionStatus,
         reconcilePendingTransaction,
         lastOutcomeRefreshPending,
       }}

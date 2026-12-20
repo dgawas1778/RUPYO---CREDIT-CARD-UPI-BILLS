@@ -1,5 +1,6 @@
 import { GoogleGenAI } from '@google/genai';
 import type Database from 'better-sqlite3';
+import { DEFAULT_DEMO_ELIGIBLE_SCORE } from '../shared/demoScore.ts';
 import {
   computeCashbackOptimiser,
   computeDuesReadiness,
@@ -40,7 +41,7 @@ function buildGroundedContextSummary(db: Database.Database, userId: string): {
 
   const summaryText = JSON.stringify({
     memberName: user?.full_name || 'Member',
-    cibilScore: user?.cibil_score ?? 785,
+    cibilScore: user?.cibil_score ?? DEFAULT_DEMO_ELIGIBLE_SCORE,
     cashbackWalletInr: user?.cashback_balance ?? 0,
     rupyoCoins: user?.rewards_balance ?? 0,
     duesReadiness: {
@@ -72,7 +73,7 @@ function buildGroundedContextSummary(db: Database.Database, userId: string): {
     watchdog,
     cards,
     alerts,
-    cibilScore: user?.cibil_score ?? 785,
+    cibilScore: user?.cibil_score ?? DEFAULT_DEMO_ELIGIBLE_SCORE,
   };
 }
 
@@ -160,8 +161,8 @@ function buildFallbackReply(
     return {
       text:
         lang === 'hi'
-          ? `आपका सत्यापित CIBIL स्कोर ${cibilScore} है। शैक्षिक नियम: कार्ड उपयोग 30% से कम रखने और समय पर भुगतान करने से क्रेडिट स्वास्थ्य बेहतर रहता है।`
-          : `Your verified CIBIL score is ${cibilScore}. Educational note: keeping aggregate credit utilization below 30% and maintaining 100% on-time payments are standard factors credit bureaus weigh positively (educational guidance, not credit advice).`,
+          ? `आपका सिमुलेटेड शैक्षिक डेमो स्कोर ${cibilScore} है (ब्यूरो-सत्यापित नहीं)। शैक्षिक नियम: कार्ड उपयोग 30% से कम रखने और समय पर भुगतान करने से क्रेडिट स्वास्थ्य बेहतर रहता है।`
+          : `Your simulated educational demo score is ${cibilScore} (not bureau-verified). Educational note: keeping aggregate credit utilization below 30% and maintaining 100% on-time payments are standard factors credit bureaus weigh positively (educational guidance, not credit advice).`,
       groundedSource: 'Credit Score Hub & Credit Builder',
       engine: 'grounded_fallback',
       category: 'education',

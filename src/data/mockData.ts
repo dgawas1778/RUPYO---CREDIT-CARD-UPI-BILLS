@@ -1,3 +1,4 @@
+import { DEFAULT_DEMO_ELIGIBLE_SCORE } from '../../shared/demoScore';
 import { AppState } from '../types';
 
 export const RUPYO_APP_ICON_URL = '/assets/aistudio/RUPYO_b23b0d5c.png';
@@ -24,7 +25,7 @@ export const INITIAL_PREAUTH_STATE: AppState = {
     kycVerified: false,
     memberSince: '',
     avatarUrl: '',
-    cibilScore: 785,
+    cibilScore: DEFAULT_DEMO_ELIGIBLE_SCORE,
   },
   consentPreferences: {
     pushNotifications: true,
@@ -47,7 +48,7 @@ export const INITIAL_PREAUTH_STATE: AppState = {
   bureauReports: {
     CIBIL: {
       bureau: 'CIBIL',
-      score: 785,
+      score: DEFAULT_DEMO_ELIGIBLE_SCORE,
       rating: 'Excellent',
       lastUpdated: '',
       history: [],
@@ -61,7 +62,7 @@ export const INITIAL_PREAUTH_STATE: AppState = {
     },
     Experian: {
       bureau: 'Experian',
-      score: 794,
+      score: DEFAULT_DEMO_ELIGIBLE_SCORE,
       rating: 'Excellent',
       lastUpdated: '',
       history: [],
@@ -75,7 +76,7 @@ export const INITIAL_PREAUTH_STATE: AppState = {
     },
     Equifax: {
       bureau: 'Equifax',
-      score: 778,
+      score: DEFAULT_DEMO_ELIGIBLE_SCORE,
       rating: 'Excellent',
       lastUpdated: '',
       history: [],
@@ -89,7 +90,7 @@ export const INITIAL_PREAUTH_STATE: AppState = {
     },
     'CRIF High Mark': {
       bureau: 'CRIF High Mark',
-      score: 781,
+      score: DEFAULT_DEMO_ELIGIBLE_SCORE,
       rating: 'Excellent',
       lastUpdated: '',
       history: [],

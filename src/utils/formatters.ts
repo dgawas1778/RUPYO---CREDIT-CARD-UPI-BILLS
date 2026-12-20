@@ -1,6 +1,10 @@
+import { formatPaiseINR, maskEmailAddress, storedRupeesToPaise } from '../../shared/paymentValidation';
+
 export function formatINR(amount: number): string {
-  return `₹${Math.round(amount).toLocaleString('en-IN')}`;
+  return formatPaiseINR(storedRupeesToPaise(amount));
 }
+
+export { maskEmailAddress };
 
 export function maskMobile(mobile: string): string {
   const digits = mobile.replace(/\D/g, '');

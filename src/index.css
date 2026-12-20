@@ -2,63 +2,82 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @layer base {
+  /* Light Mode — deliberately designed alternative fintech palette */
   :root {
-    --rupyo-backdrop: #E9EEF3;
-    --rupyo-shell: #F7F9FB;
+    --rupyo-backdrop: #EAEFF4;
+    --rupyo-shell: #F5F7FA;
     --rupyo-surface: #FFFFFF;
     --rupyo-surface-hover: #F1F5F9;
-    --rupyo-inset: #EFF3F7;
-    --rupyo-border: #D9E1E8;
+    --rupyo-inset: #EEF2F6;
+    --rupyo-border: #D5DCE4;
+    --rupyo-border-strong: #BCC6D2;
     --rupyo-text: #0F172A;
     --rupyo-text-secondary: #334155;
-    --rupyo-muted: #64748B;
-    --rupyo-accent: #0B8F38;
-    --rupyo-accent-glow: rgba(11, 143, 56, 0.22);
-    --rupyo-amber: #C98200;
-    --rupyo-crimson: #DC2626;
-    --rupyo-nav-bg: rgba(255, 255, 255, 0.94);
-    --rupyo-card-shadow: 0 6px 20px rgba(15, 23, 42, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.9);
-    --rupyo-inset-shadow: inset 0 2px 5px rgba(15, 23, 42, 0.06);
+    --rupyo-muted: #5B6777;
+    --rupyo-accent: #0A8738;
+    --rupyo-accent-bg: rgba(10, 135, 56, 0.10);
+    --rupyo-accent-glow: rgba(10, 135, 56, 0.18);
+    --rupyo-amber: #B46900;
+    --rupyo-amber-bg: rgba(180, 105, 0, 0.10);
+    --rupyo-crimson: #C92A2A;
+    --rupyo-crimson-bg: rgba(201, 42, 42, 0.08);
+    --rupyo-nav-bg: rgba(255, 255, 255, 0.96);
+    --rupyo-card-shadow: 0 1px 3px rgba(15, 23, 42, 0.05), 0 4px 12px rgba(15, 23, 42, 0.04);
+    --rupyo-inset-shadow: none;
   }
 
+  /* Dark Mode — RUPYO primary near-black canvas with restrained neon green */
   .dark {
     --rupyo-backdrop: #070709;
-    --rupyo-shell: #0D0D0D;
-    --rupyo-surface: #1A1A1E;
-    --rupyo-surface-hover: #232329;
-    --rupyo-inset: #121215;
-    --rupyo-border: #2B2B32;
+    --rupyo-shell: #0D0D0F;
+    --rupyo-surface: #16161A;
+    --rupyo-surface-hover: #1E1E24;
+    --rupyo-inset: #111114;
+    --rupyo-border: #26262C;
+    --rupyo-border-strong: #34343D;
     --rupyo-text: #F5F5F7;
-    --rupyo-text-secondary: #D4D4D8;
-    --rupyo-muted: #A1A1AA;
+    --rupyo-text-secondary: #D1D5DB;
+    --rupyo-muted: #9CA3AF;
     --rupyo-accent: #7BFF00;
-    --rupyo-accent-glow: rgba(123, 255, 0, 0.34);
+    --rupyo-accent-bg: rgba(123, 255, 0, 0.10);
+    --rupyo-accent-glow: rgba(123, 255, 0, 0.22);
     --rupyo-amber: #FFB800;
-    --rupyo-crimson: #FF3B30;
-    --rupyo-nav-bg: rgba(16, 16, 19, 0.95);
-    --rupyo-card-shadow: 0 10px 26px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.05);
-    --rupyo-inset-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.6);
+    --rupyo-amber-bg: rgba(255, 184, 0, 0.12);
+    --rupyo-crimson: #FF4D45;
+    --rupyo-crimson-bg: rgba(255, 77, 69, 0.12);
+    --rupyo-nav-bg: rgba(13, 13, 15, 0.95);
+    --rupyo-card-shadow: 0 2px 10px rgba(0, 0, 0, 0.28);
+    --rupyo-inset-shadow: none;
   }
 
   html {
-    font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
     background-color: var(--rupyo-backdrop);
     color: var(--rupyo-text);
     -webkit-tap-highlight-color: transparent;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body, button, input, select, textarea {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   }
 
   h1, h2, h3, .font-display {
-    font-family: 'Outfit', 'Plus Jakarta Sans', sans-serif;
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    letter-spacing: -0.02em;
     text-wrap: balance;
   }
 
-  .font-mono-tabular {
-    font-family: 'JetBrains Mono', ui-monospace, monospace;
+  /* Tabular numerals in Inter for aligned financial values */
+  .font-mono-tabular,
+  .tabular-nums {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
     font-variant-numeric: tabular-nums;
   }
 }
 
-/* Tactile surfaces adapting to Dark & White mode */
+/* Standard Card Surfaces (14-16px radius, hairline border, minimal shadow) */
 .neo-card {
   background-color: var(--rupyo-surface);
   border: 1px solid var(--rupyo-border);
@@ -68,25 +87,92 @@
 .neo-inset {
   background-color: var(--rupyo-inset);
   border: 1px solid var(--rupyo-border);
-  box-shadow: var(--rupyo-inset-shadow);
 }
 
-.neo-button-primary {
-  background: var(--rupyo-text);
-  color: var(--rupyo-shell);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.14);
-}
-
-/* Brand signature Volt Lime-to-Emerald button matching the uploaded RUPYO app icon */
+/* Standard Button Tier 1 — Primary (Neon green accent, dark readable text) */
+.btn-primary,
 .neo-button-emerald,
 .neo-button-volt {
-  background: linear-gradient(135deg, #A3FF00 0%, #00E54F 100%);
-  color: #061A0C;
-  box-shadow: 0 6px 22px rgba(0, 229, 79, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.55);
+  background: linear-gradient(135deg, #9BF500 0%, #1ED760 100%);
+  color: #06180C;
+  font-weight: 600;
+  font-size: 0.875rem;
+  min-height: 48px;
+  border-radius: 12px;
+  box-shadow: 0 2px 10px rgba(30, 215, 96, 0.18);
+  transition: transform 140ms ease, opacity 140ms ease, filter 140ms ease;
+}
+
+.btn-primary:hover:not(:disabled),
+.neo-button-emerald:hover:not(:disabled),
+.neo-button-volt:hover:not(:disabled) {
+  filter: brightness(1.04);
+}
+
+.btn-primary:active:not(:disabled),
+.neo-button-emerald:active:not(:disabled),
+.neo-button-volt:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+/* Standard Button Tier 2 — Secondary (Surface background, subtle border) */
+.btn-secondary,
+.neo-button-primary {
+  background-color: var(--rupyo-surface);
+  color: var(--rupyo-text);
+  border: 1px solid var(--rupyo-border-strong);
+  font-weight: 500;
+  font-size: 0.875rem;
+  min-height: 46px;
+  border-radius: 12px;
+  transition: background-color 140ms ease, transform 140ms ease;
+}
+
+.btn-secondary:hover:not(:disabled),
+.neo-button-primary:hover:not(:disabled) {
+  background-color: var(--rupyo-surface-hover);
+}
+
+/* Standard Button Tier 3 — Tertiary (Text-only minimal action) */
+.btn-tertiary {
+  background: transparent;
+  color: var(--rupyo-muted);
+  font-weight: 500;
+  font-size: 0.8125rem;
+  transition: color 140ms ease;
+}
+
+.btn-tertiary:hover:not(:disabled) {
+  color: var(--rupyo-text);
+}
+
+/* Standardized Input Field — placed in @layer components so Tailwind utilities (e.g., w-[78px], px-2.5) override cleanly */
+@layer components {
+  .rupyo-input {
+    width: 100%;
+    min-height: 48px;
+    padding: 0 14px;
+    border-radius: 12px;
+    background-color: var(--rupyo-inset);
+    border: 1px solid var(--rupyo-border);
+    color: var(--rupyo-text);
+    font-size: 0.875rem;
+    transition: border-color 140ms ease, box-shadow 140ms ease;
+  }
+
+  .rupyo-input::placeholder {
+    color: var(--rupyo-muted);
+  }
+
+  .rupyo-input:focus {
+    outline: none;
+    border-color: var(--rupyo-accent);
+    box-shadow: 0 0 0 2px var(--rupyo-accent-bg);
+  }
 }
 
 .volt-gradient-text {
-  background: linear-gradient(135deg, #A3FF00 0%, #00E54F 100%);
+  background: linear-gradient(135deg, #A3FF00 0%, #1ED760 100%);
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
@@ -108,6 +194,29 @@
   animation: rupyo-shimmer 1.3s ease-in-out infinite;
 }
 
+/* QR scanner sweep (compositor-only) */
+@keyframes rupyo-scanline {
+  0% {
+    transform: translateY(0);
+    opacity: 0.3;
+  }
+  15% {
+    opacity: 1;
+  }
+  85% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(196px);
+    opacity: 0.3;
+  }
+}
+
+.qr-scanline {
+  animation: rupyo-scanline 2.1s ease-in-out infinite alternate;
+  will-change: transform;
+}
+
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }
@@ -117,7 +226,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .skeleton-shimmer {
+  .skeleton-shimmer,
+  .qr-scanline {
     animation: none;
   }
   *, *::before, *::after {

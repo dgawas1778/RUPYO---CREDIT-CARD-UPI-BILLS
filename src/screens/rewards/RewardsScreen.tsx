@@ -1,9 +1,8 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { Award, CheckCircle2, Copy, Gift, Search, Sparkles, Wallet } from 'lucide-react';
+import { Award, BadgePercent, CheckCircle2, ChevronRight, Copy, Gift, Search, Sparkles, Wallet } from 'lucide-react';
 import { BottomSheet } from '../../components/common/BottomSheet';
 import { NeoCard } from '../../components/common/NeoCard';
 import { useApp } from '../../context/AppContext';
-import { REWARD_BANNER_URL } from '../../data/mockData';
 import { BrandVoucher } from '../../types';
 import { formatINR } from '../../utils/formatters';
 import { t } from '../../utils/i18n';
@@ -22,6 +21,7 @@ const VOUCHER_CATEGORIES = ['All', 'Shopping', 'Fitness', 'Dining', 'Travel', 'E
 export const RewardsScreen: React.FC = () => {
   const { state, spinWheel, claimScratchReward, redeemVoucher, redeemCashbackWallet, showToast } = useApp();
 
+  const [bonusSheetOpen, setBonusSheetOpen] = useState(false);
   const [gameMode, setGameMode] = useState<'spin' | 'scratch'>('spin');
   const [spinning, setSpinning] = useState(false);
   const [rotation, setRotation] = useState(0);
@@ -103,241 +103,135 @@ export const RewardsScreen: React.FC = () => {
     ? state.vouchers.find((v) => v.id === activeVoucher.id) || activeVoucher
     : null;
 
+  const monthlyCapPct =
+    state.cashbackOptimiser.monthlyCap > 0
+      ? Math.min(
+          100,
+          Math.max(
+            0,
+            Math.round(
+              ((state.cashbackOptimiser.monthlyCap - state.cashbackOptimiser.remainingCap) /
+                state.cashbackOptimiser.monthlyCap) *
+                100
+            )
+          )
+        )
+      : 0;
+  const bonusAvailableCount = state.spinRemaining + (state.scratchAvailable ? 1 : 0);
+
   return (
-    <div className="px-4 pt-4 pb-28 space-y-5">
-      {/* Hero Banner & Coin + Cashback Balance */}
-      <div className="relative rounded-3xl overflow-hidden border border-[var(--rupyo-border)] bg-[#141417] text-[#F5F5F7]">
-        <img
-          src={REWARD_BANNER_URL}
-          alt="RUPYO Member Rewards"
-          referrerPolicy="no-referrer"
-          className="w-full h-40 object-cover opacity-55"
-        />
-        <div className="absolute inset-0 bg-gradient-to-t from-[#0D0D0D] via-[#0D0D0D]/75 to-transparent p-5 flex flex-col justify-end">
-          <p className="text-xs text-[#7BFF00] font-medium">
-            Cashback on verified partners &amp; bills · 1:1 Coins on BBPS
-          </p>
-          <div className="flex items-end justify-between gap-2 mt-1">
-            <div>
-              <h1 className="text-3xl font-bold font-mono-tabular">
-                {state.rewardsBalance.toLocaleString('en-IN')}
-              </h1>
-              <p className="text-xs text-[#A1A1AA]">
-                RUPYO Coins ·{' '}
-                <span className="text-[#7BFF00] font-mono-tabular">
-                  {formatINR(state.cashbackBalance)} Cashback
-                </span>
-              </p>
-            </div>
-            <Award className="w-7 h-7 text-[#FFB800]" />
-          </div>
-        </div>
+    <div className="px-4 pt-5 pb-28 space-y-5">
+      <div>
+        <h1 className="text-xl font-semibold text-[var(--rupyo-text)]">Rewards</h1>
+        <p className="text-xs text-[var(--rupyo-muted)] mt-0.5">Cashback, coins, and member offers</p>
       </div>
 
-      {/* Cashback Wallet Withdrawal Card */}
-      <NeoCard className="p-4 flex items-center justify-between gap-3">
-        <div className="flex items-center gap-3 min-w-0">
+      {/* 1. Rewards Overview (Coins + Cashback Wallet) */}
+      <NeoCard className="p-5 space-y-4">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <p className="text-xs font-medium text-[var(--rupyo-muted)]">RUPYO Coins</p>
+            <p className="text-3xl font-bold font-mono-tabular text-[var(--rupyo-text)] tracking-tight mt-0.5">
+              {state.rewardsBalance.toLocaleString('en-IN')}
+            </p>
+            <p className="text-xs text-[var(--rupyo-muted)] mt-1">Redeem for brand vouchers below</p>
+          </div>
           <div className="w-10 h-10 rounded-xl neo-inset flex items-center justify-center shrink-0">
-            <Wallet className="w-5 h-5 text-[var(--rupyo-accent)]" />
+            <Award className="w-5 h-5 text-[var(--rupyo-accent)]" />
+          </div>
+        </div>
+
+        <div className="pt-3.5 border-t border-[var(--rupyo-border)] flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-xl neo-inset flex items-center justify-center shrink-0">
+              <Wallet className="w-4 h-4 text-[var(--rupyo-accent)]" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs text-[var(--rupyo-muted)]">{t(state.language, 'cashbackWallet')}</p>
+              <p className="text-base font-bold font-mono-tabular text-[var(--rupyo-text)]">
+                {formatINR(state.cashbackBalance)}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={withdrawing || state.cashbackBalance <= 0}
+            onClick={async () => {
+              setWithdrawing(true);
+              try {
+                await redeemCashbackWallet();
+              } finally {
+                setWithdrawing(false);
+              }
+            }}
+            className="min-h-[40px] px-4 rounded-xl neo-button-volt text-xs font-semibold disabled:opacity-45 shrink-0"
+          >
+            {withdrawing ? 'Transferring...' : t(state.language, 'withdrawToBank')}
+          </button>
+        </div>
+      </NeoCard>
+
+      {/* 2. Earn Rewards — Monthly Cashback Progress */}
+      <NeoCard className="p-4 space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <BadgePercent className="w-4 h-4 text-[var(--rupyo-accent)]" />
+            <h2 className="text-sm font-semibold text-[var(--rupyo-text)]">
+              {t(state.language, 'cashbackOptimiser')}
+            </h2>
+          </div>
+          <span className="text-xs font-mono-tabular font-medium text-[var(--rupyo-accent)]">
+            ₹{state.cashbackOptimiser.remainingCap} left
+          </span>
+        </div>
+        <div className="h-2 rounded-full bg-[var(--rupyo-inset)] overflow-hidden">
+          <div
+            className="h-full rounded-full bg-[var(--rupyo-accent)] transition-all duration-300"
+            style={{ width: `${monthlyCapPct}%` }}
+          />
+        </div>
+        <p className="text-xs text-[var(--rupyo-muted)] leading-relaxed">
+          {state.language === 'hi'
+            ? state.cashbackOptimiser.guardMessageHi
+            : state.cashbackOptimiser.guardMessage}
+        </p>
+      </NeoCard>
+
+      {/* 3. Compact Member Bonus Row (Opens Spin Wheel & Scratch Card in BottomSheet) */}
+      <button
+        type="button"
+        onClick={() => setBonusSheetOpen(true)}
+        className="w-full p-4 rounded-[14px] neo-card flex items-center justify-between gap-3 text-left hover:border-[var(--rupyo-accent)] transition-colors"
+      >
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="w-10 h-10 rounded-xl bg-[var(--rupyo-accent-bg)] flex items-center justify-center shrink-0">
+            <Sparkles className="w-4 h-4 text-[var(--rupyo-accent)]" />
           </div>
           <div className="min-w-0">
-            <p className="text-xs text-[var(--rupyo-muted)]">{t(state.language, 'cashbackWallet')}</p>
-            <p className="text-lg font-bold font-mono-tabular text-[var(--rupyo-text)]">
-              {formatINR(state.cashbackBalance)}
+            <p className="text-sm font-semibold text-[var(--rupyo-text)]">Member Bonus</p>
+            <p className="text-xs text-[var(--rupyo-muted)] truncate">
+              {state.spinRemaining} {state.spinRemaining === 1 ? 'spin' : 'spins'} ·{' '}
+              {state.scratchAvailable ? '1 scratch card ready' : 'Scratch card claimed'}
             </p>
           </div>
         </div>
-        <button
-          type="button"
-          disabled={withdrawing || state.cashbackBalance <= 0}
-          onClick={async () => {
-            setWithdrawing(true);
-            try {
-              await redeemCashbackWallet();
-            } finally {
-              setWithdrawing(false);
-            }
-          }}
-          className="min-h-[44px] px-4 rounded-xl neo-button-volt text-xs font-semibold disabled:opacity-45 shrink-0"
-        >
-          {withdrawing ? 'Transferring...' : t(state.language, 'withdrawToBank')}
-        </button>
-      </NeoCard>
-
-      {/* Gamified Rewards Toggle */}
-      <NeoCard className="p-4 space-y-4">
-        <div className="flex items-center justify-between gap-2">
-          <div>
-            <h2 className="text-sm font-semibold text-[var(--rupyo-text)]">Member Bonus Games</h2>
-            <p className="text-xs text-[var(--rupyo-muted)]">Earn bonus RUPYO Coins for brand vouchers</p>
-          </div>
-          <div className="flex p-1 rounded-xl bg-[var(--rupyo-inset)] border border-[var(--rupyo-border)]">
-            <button
-              type="button"
-              onClick={() => setGameMode('spin')}
-              className={`min-h-[36px] px-3 rounded-lg text-xs font-medium ${
-                gameMode === 'spin'
-                  ? 'bg-[var(--rupyo-surface)] text-[var(--rupyo-accent)] shadow-sm'
-                  : 'text-[var(--rupyo-muted)]'
-              }`}
-            >
-              Spin Wheel
-            </button>
-            <button
-              type="button"
-              onClick={() => setGameMode('scratch')}
-              className={`min-h-[36px] px-3 rounded-lg text-xs font-medium ${
-                gameMode === 'scratch'
-                  ? 'bg-[var(--rupyo-surface)] text-[var(--rupyo-accent)] shadow-sm'
-                  : 'text-[var(--rupyo-muted)]'
-              }`}
-            >
-              Scratch Card
-            </button>
-          </div>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <span
+            className={`text-xs font-medium ${
+              bonusAvailableCount > 0 ? 'text-[var(--rupyo-accent)]' : 'text-[var(--rupyo-muted)]'
+            }`}
+          >
+            {bonusAvailableCount > 0 ? 'Open' : 'View'}
+          </span>
+          <ChevronRight className="w-4 h-4 text-[var(--rupyo-muted)]" />
         </div>
+      </button>
 
-        {gameMode === 'spin' ? (
-          <div className="flex flex-col items-center space-y-4 py-2">
-            <div className="relative flex flex-col items-center">
-              <div className="w-0 h-0 border-l-[8px] border-r-[8px] border-t-[14px] border-l-transparent border-r-transparent border-t-[#00E54F] z-10 -mb-2" />
-              <div
-                style={{
-                  transform: `rotate(${rotation}deg)`,
-                  transition: spinning ? 'transform 2.5s cubic-bezier(0.16, 1, 0.3, 1)' : 'none',
-                }}
-                className="w-52 h-52 rounded-full border-4 border-[var(--rupyo-border)] shadow-2xl overflow-hidden relative bg-[#16161A]"
-              >
-                <svg viewBox="0 0 200 200" className="w-full h-full">
-                  {SPIN_SEGMENTS.map((seg, i) => {
-                    const angle = (360 / SPIN_SEGMENTS.length) * i - 90;
-                    const nextAngle = angle + 360 / SPIN_SEGMENTS.length;
-                    const rad1 = (angle * Math.PI) / 180;
-                    const rad2 = (nextAngle * Math.PI) / 180;
-                    const x1 = 100 + 100 * Math.cos(rad1);
-                    const y1 = 100 + 100 * Math.sin(rad1);
-                    const x2 = 100 + 100 * Math.cos(rad2);
-                    const y2 = 100 + 100 * Math.sin(rad2);
-                    const midAngle = angle + 360 / SPIN_SEGMENTS.length / 2;
-                    const midRad = (midAngle * Math.PI) / 180;
-                    const tx = 100 + 62 * Math.cos(midRad);
-                    const ty = 100 + 62 * Math.sin(midRad);
-                    return (
-                      <g key={seg.label}>
-                        <path
-                          d={`M 100 100 L ${x1} ${y1} A 100 100 0 0 1 ${x2} ${y2} Z`}
-                          fill={seg.color}
-                          stroke="#2C2C2C"
-                          strokeWidth="1"
-                        />
-                        <text
-                          x={tx}
-                          y={ty}
-                          fill="#F5F5F7"
-                          fontSize="9"
-                          fontWeight="600"
-                          textAnchor="middle"
-                          dominantBaseline="middle"
-                          transform={`rotate(${midAngle + 90}, ${tx}, ${ty})`}
-                        >
-                          {seg.label}
-                        </text>
-                      </g>
-                    );
-                  })}
-                  <circle cx="100" cy="100" r="18" fill="#0D0D0D" stroke="#00E54F" strokeWidth="2" />
-                </svg>
-              </div>
-            </div>
-
-            {spinPrize && (
-              <p className="text-xs font-semibold text-[var(--rupyo-accent)]">
-                Won {spinPrize}! Credited to your RUPYO Coins balance.
-              </p>
-            )}
-
-            <button
-              type="button"
-              disabled={spinning || state.spinRemaining <= 0}
-              onClick={() => void handleSpin()}
-              className="w-full min-h-[48px] rounded-xl neo-button-volt font-semibold text-sm disabled:opacity-45 flex items-center justify-center gap-2"
-            >
-              <Sparkles className="w-4 h-4" />
-              <span>
-                {spinning
-                  ? 'Spinning Wheel...'
-                  : state.spinRemaining > 0
-                  ? `Spin Now (${state.spinRemaining} left)`
-                  : 'All Spins Claimed'}
-              </span>
-            </button>
-          </div>
-        ) : (
-          <div className="space-y-3">
-            <div className="relative h-36 rounded-2xl overflow-hidden border border-[var(--rupyo-border)] bg-gradient-to-br from-[#172820] to-[#121215] text-[#F5F5F7] flex flex-col items-center justify-center text-center p-4 select-none">
-              <Gift className="w-8 h-8 text-[#7BFF00] mb-1.5" />
-              <p className="text-lg font-bold font-mono-tabular">+1,000 Bonus Coins</p>
-              <p className="text-xs text-[#7BFF00]">
-                {scratchRevealed ? 'Credited to your balance!' : 'Mystery Member Reward'}
-              </p>
-
-              {!scratchRevealed && state.scratchAvailable && (
-                <canvas
-                  ref={(node) => {
-                    if (node && !scratchCanvasRef.current) {
-                      scratchCanvasRef.current = node;
-                      node.width = node.offsetWidth || 340;
-                      node.height = node.offsetHeight || 144;
-                      const ctx = node.getContext('2d');
-                      if (ctx) {
-                        ctx.fillStyle = '#25252B';
-                        ctx.fillRect(0, 0, node.width, node.height);
-                        ctx.fillStyle = '#A1A1AA';
-                        ctx.font = '600 13px sans-serif';
-                        ctx.textAlign = 'center';
-                        ctx.fillText('Scratch here to reveal reward', node.width / 2, node.height / 2);
-                      }
-                    }
-                  }}
-                  onMouseDown={() => {
-                    isDrawingRef.current = true;
-                  }}
-                  onMouseUp={() => {
-                    isDrawingRef.current = false;
-                  }}
-                  onMouseMove={(e) => handleScratchMove(e.clientX, e.clientY)}
-                  onTouchStart={() => {
-                    isDrawingRef.current = true;
-                  }}
-                  onTouchEnd={() => {
-                    isDrawingRef.current = false;
-                  }}
-                  onTouchMove={(e) => {
-                    const touch = e.touches[0];
-                    if (touch) handleScratchMove(touch.clientX, touch.clientY);
-                  }}
-                  className="absolute inset-0 w-full h-full cursor-pointer touch-none"
-                />
-              )}
-            </div>
-
-            {!scratchRevealed && state.scratchAvailable && (
-              <button
-                type="button"
-                onClick={handleInstantRevealScratch}
-                className="w-full min-h-[44px] rounded-xl bg-[var(--rupyo-inset)] border border-[var(--rupyo-border)] text-xs font-medium text-[var(--rupyo-text)]"
-              >
-                Tap to Reveal Reward ({scratchedPct}% scratched)
-              </button>
-            )}
-          </div>
-        )}
-      </NeoCard>
-
+      {/* 4. Redeem Rewards — Brand Vouchers */}
       <section className="space-y-3">
         <div className="flex items-center justify-between">
-          <h2 className="text-base font-bold text-[var(--rupyo-text)]">Brand Vouchers</h2>
-          <span className="text-xs text-[var(--rupyo-muted)]">{filteredVouchers.length} offers</span>
+          <h2 className="text-sm font-semibold text-[var(--rupyo-text)]">Redeem Rewards</h2>
+          <span className="text-xs text-[var(--rupyo-muted)]">{filteredVouchers.length} vouchers</span>
         </div>
 
         <div className="relative">
@@ -409,6 +303,186 @@ export const RewardsScreen: React.FC = () => {
         )}
       </section>
 
+      {/* Member Bonus BottomSheet (Existing Spin Wheel & Scratch Card preserved) */}
+      <BottomSheet
+        open={bonusSheetOpen}
+        onClose={() => {
+          scratchCanvasRef.current = null;
+          setBonusSheetOpen(false);
+        }}
+        title="Member Bonus"
+        subtitle="Earn bonus RUPYO Coins to redeem on vouchers"
+      >
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[var(--rupyo-inset)] border border-[var(--rupyo-border)]">
+            <button
+              type="button"
+              onClick={() => {
+                scratchCanvasRef.current = null;
+                setGameMode('spin');
+              }}
+              className={`min-h-[40px] rounded-lg text-xs font-semibold transition-colors ${
+                gameMode === 'spin'
+                  ? 'bg-[var(--rupyo-surface)] text-[var(--rupyo-accent)] shadow-sm'
+                  : 'text-[var(--rupyo-muted)]'
+              }`}
+            >
+              Spin Wheel ({state.spinRemaining})
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                scratchCanvasRef.current = null;
+                setGameMode('scratch');
+              }}
+              className={`min-h-[40px] rounded-lg text-xs font-semibold transition-colors ${
+                gameMode === 'scratch'
+                  ? 'bg-[var(--rupyo-surface)] text-[var(--rupyo-accent)] shadow-sm'
+                  : 'text-[var(--rupyo-muted)]'
+              }`}
+            >
+              Scratch Card
+            </button>
+          </div>
+
+          {gameMode === 'spin' ? (
+            <div className="flex flex-col items-center space-y-4 py-1">
+              <div className="relative flex flex-col items-center">
+                <div className="w-0 h-0 border-l-[8px] border-r-[8px] border-t-[14px] border-l-transparent border-r-transparent border-t-[#1ED760] z-10 -mb-2" />
+                <div
+                  style={{
+                    transform: `rotate(${rotation}deg)`,
+                    transition: spinning ? 'transform 2.5s cubic-bezier(0.16, 1, 0.3, 1)' : 'none',
+                  }}
+                  className="w-52 h-52 rounded-full border-4 border-[var(--rupyo-border)] shadow-xl overflow-hidden relative bg-[#16161A]"
+                >
+                  <svg viewBox="0 0 200 200" className="w-full h-full">
+                    {SPIN_SEGMENTS.map((seg, i) => {
+                      const angle = (360 / SPIN_SEGMENTS.length) * i - 90;
+                      const nextAngle = angle + 360 / SPIN_SEGMENTS.length;
+                      const rad1 = (angle * Math.PI) / 180;
+                      const rad2 = (nextAngle * Math.PI) / 180;
+                      const x1 = 100 + 100 * Math.cos(rad1);
+                      const y1 = 100 + 100 * Math.sin(rad1);
+                      const x2 = 100 + 100 * Math.cos(rad2);
+                      const y2 = 100 + 100 * Math.sin(rad2);
+                      const midAngle = angle + 360 / SPIN_SEGMENTS.length / 2;
+                      const midRad = (midAngle * Math.PI) / 180;
+                      const tx = 100 + 62 * Math.cos(midRad);
+                      const ty = 100 + 62 * Math.sin(midRad);
+                      return (
+                        <g key={seg.label}>
+                          <path
+                            d={`M 100 100 L ${x1} ${y1} A 100 100 0 0 1 ${x2} ${y2} Z`}
+                            fill={seg.color}
+                            stroke="#2C2C2C"
+                            strokeWidth="1"
+                          />
+                          <text
+                            x={tx}
+                            y={ty}
+                            fill="#F5F5F7"
+                            fontSize="9"
+                            fontWeight="600"
+                            textAnchor="middle"
+                            dominantBaseline="middle"
+                            transform={`rotate(${midAngle + 90}, ${tx}, ${ty})`}
+                          >
+                            {seg.label}
+                          </text>
+                        </g>
+                      );
+                    })}
+                    <circle cx="100" cy="100" r="18" fill="#0D0D0D" stroke="#1ED760" strokeWidth="2" />
+                  </svg>
+                </div>
+              </div>
+
+              {spinPrize && (
+                <p className="text-xs font-semibold text-[var(--rupyo-accent)]">
+                  Won {spinPrize}! Credited to your RUPYO Coins balance.
+                </p>
+              )}
+
+              <button
+                type="button"
+                disabled={spinning || state.spinRemaining <= 0}
+                onClick={() => void handleSpin()}
+                className="w-full min-h-[48px] rounded-xl neo-button-volt font-semibold text-sm disabled:opacity-45 flex items-center justify-center gap-2"
+              >
+                <Sparkles className="w-4 h-4" />
+                <span>
+                  {spinning
+                    ? 'Spinning Wheel...'
+                    : state.spinRemaining > 0
+                    ? `Spin Now (${state.spinRemaining} left)`
+                    : 'All Spins Claimed'}
+                </span>
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <div className="relative h-36 rounded-2xl overflow-hidden border border-[var(--rupyo-border)] bg-gradient-to-br from-[#172820] to-[#121215] text-[#F5F5F7] flex flex-col items-center justify-center text-center p-4 select-none">
+                <Gift className="w-8 h-8 text-[#7BFF00] mb-1.5" />
+                <p className="text-lg font-bold font-mono-tabular">+1,000 Bonus Coins</p>
+                <p className="text-xs text-[#7BFF00]">
+                  {scratchRevealed ? 'Credited to your balance!' : 'Mystery Member Reward'}
+                </p>
+
+                {!scratchRevealed && state.scratchAvailable && (
+                  <canvas
+                    ref={(node) => {
+                      if (node && !scratchCanvasRef.current) {
+                        scratchCanvasRef.current = node;
+                        node.width = node.offsetWidth || 340;
+                        node.height = node.offsetHeight || 144;
+                        const ctx = node.getContext('2d');
+                        if (ctx) {
+                          ctx.fillStyle = '#25252B';
+                          ctx.fillRect(0, 0, node.width, node.height);
+                          ctx.fillStyle = '#A1A1AA';
+                          ctx.font = '600 13px Inter, sans-serif';
+                          ctx.textAlign = 'center';
+                          ctx.fillText('Scratch here to reveal reward', node.width / 2, node.height / 2);
+                        }
+                      }
+                    }}
+                    onMouseDown={() => {
+                      isDrawingRef.current = true;
+                    }}
+                    onMouseUp={() => {
+                      isDrawingRef.current = false;
+                    }}
+                    onMouseMove={(e) => handleScratchMove(e.clientX, e.clientY)}
+                    onTouchStart={() => {
+                      isDrawingRef.current = true;
+                    }}
+                    onTouchEnd={() => {
+                      isDrawingRef.current = false;
+                    }}
+                    onTouchMove={(e) => {
+                      const touch = e.touches[0];
+                      if (touch) handleScratchMove(touch.clientX, touch.clientY);
+                    }}
+                    className="absolute inset-0 w-full h-full cursor-pointer touch-none"
+                  />
+                )}
+              </div>
+
+              {!scratchRevealed && state.scratchAvailable && (
+                <button
+                  type="button"
+                  onClick={handleInstantRevealScratch}
+                  className="w-full btn-secondary text-xs"
+                >
+                  Tap to Reveal Reward ({scratchedPct}% scratched)
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      </BottomSheet>
+
       <BottomSheet
         open={!!selectedVoucherState}
         onClose={() => setActiveVoucher(null)}
@@ -417,7 +491,7 @@ export const RewardsScreen: React.FC = () => {
       >
         {selectedVoucherState && (
           <div className="space-y-4">
-            <div className="p-4 rounded-2xl neo-inset flex items-center justify-between">
+            <div className="p-4 rounded-xl neo-inset flex items-center justify-between">
               <div>
                 <p className="text-xs text-[var(--rupyo-muted)]">Benefit Value</p>
                 <p className="text-xl font-bold text-[var(--rupyo-amber)]">{selectedVoucherState.valueLabel}</p>
@@ -431,12 +505,12 @@ export const RewardsScreen: React.FC = () => {
             </div>
 
             <div className="space-y-1.5">
-              <p className="text-xs font-semibold text-[var(--rupyo-text)]">Terms &amp; Conditions (MITC)</p>
+              <p className="text-xs font-semibold text-[var(--rupyo-text)]">Terms &amp; Conditions</p>
               <p className="text-xs text-[var(--rupyo-muted)] leading-relaxed">{selectedVoucherState.terms}</p>
             </div>
 
             {selectedVoucherState.redeemed ? (
-              <div className="p-4 rounded-2xl bg-[#00E54F]/10 border border-[#00E54F]/40 space-y-2">
+              <div className="p-4 rounded-xl bg-[var(--rupyo-accent-bg)] border border-[var(--rupyo-accent)]/35 space-y-2">
                 <div className="flex items-center gap-2 text-xs font-semibold text-[var(--rupyo-accent)]">
                   <CheckCircle2 className="w-4 h-4" />
                   <span>Promo Code Unlocked</span>
@@ -463,7 +537,7 @@ export const RewardsScreen: React.FC = () => {
                 type="button"
                 disabled={state.rewardsBalance < selectedVoucherState.coinCost}
                 onClick={() => void redeemVoucher(selectedVoucherState.id)}
-                className="w-full min-h-[50px] rounded-xl neo-button-volt font-semibold text-sm disabled:opacity-45"
+                className="w-full min-h-[48px] rounded-xl neo-button-volt font-semibold text-sm disabled:opacity-45"
               >
                 {state.rewardsBalance < selectedVoucherState.coinCost
                   ? `Need ${(selectedVoucherState.coinCost - state.rewardsBalance).toLocaleString('en-IN')} more Coins`

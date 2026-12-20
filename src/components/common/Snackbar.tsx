@@ -8,15 +8,15 @@ export const Snackbar: React.FC = () => {
 
   const toneStyles = {
     emerald: {
-      border: 'border-[#00E54F]/45',
+      border: 'border-[var(--rupyo-accent)]/40',
       icon: <CheckCircle2 className="w-4 h-4 text-[var(--rupyo-accent)] shrink-0" />,
     },
     amber: {
-      border: 'border-[#FFB800]/45',
+      border: 'border-[var(--rupyo-amber)]/40',
       icon: <Info className="w-4 h-4 text-[var(--rupyo-amber)] shrink-0" />,
     },
     crimson: {
-      border: 'border-[#FF3B30]/45',
+      border: 'border-[var(--rupyo-crimson)]/40',
       icon: <AlertCircle className="w-4 h-4 text-[var(--rupyo-crimson)] shrink-0" />,
     },
   };
@@ -30,12 +30,12 @@ export const Snackbar: React.FC = () => {
           animate={{ opacity: 1, y: 0 }}
           exit={{ opacity: 0, y: 16 }}
           transition={{ duration: 0.18 }}
-          className="fixed bottom-24 left-1/2 -translate-x-1/2 z-[70] w-[calc(100%-32px)] max-w-[398px]"
+          className="fixed bottom-24 left-1/2 -translate-x-1/2 z-[70] w-[calc(100%-32px)] max-w-[398px] md:max-w-[436px] lg:max-w-[398px]"
           role="status"
           aria-live="polite"
         >
           <div
-            className={`flex items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-[var(--rupyo-surface)]/95 backdrop-blur-md border ${toneStyles[toast.tone].border} shadow-2xl`}
+            className={`flex items-center justify-between gap-3 px-4 py-3 rounded-xl bg-[var(--rupyo-surface)]/95 backdrop-blur-md border ${toneStyles[toast.tone].border} shadow-lg`}
           >
             <div className="flex items-center gap-2.5 min-w-0">
               {toneStyles[toast.tone].icon}

@@ -14,11 +14,11 @@ export const NeoCard: React.FC<NeoCardProps> = ({ children, className = '', onCl
       <button
         type="button"
         onClick={onClick}
-        className={`${baseClass} rounded-2xl text-left w-full transition-transform duration-150 active:scale-[0.985] focus-visible:outline-2 focus-visible:outline-[var(--rupyo-accent)] focus-visible:outline-offset-2 ${className}`}
+        className={`${baseClass} rounded-[14px] text-left w-full transition-colors duration-150 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-[var(--rupyo-accent)] focus-visible:outline-offset-2 ${className}`}
       >
         {children}
       </button>
     );
   }
-  return <div className={`${baseClass} rounded-2xl ${className}`}>{children}</div>;
+  return <div className={`${baseClass} rounded-[14px] ${className}`}>{children}</div>;
 };

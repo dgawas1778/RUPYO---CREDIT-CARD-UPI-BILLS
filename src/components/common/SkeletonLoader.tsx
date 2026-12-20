@@ -7,7 +7,7 @@ export const SkeletonBlock: React.FC<{ className?: string }> = ({ className = 'h
 export const SkeletonCardList: React.FC<{ count?: number }> = ({ count = 3 }) => (
   <div className="space-y-3" aria-busy="true" aria-label="Loading content">
     {Array.from({ length: count }).map((_, idx) => (
-      <div key={idx} className="p-4 rounded-2xl bg-[#18181B] border border-[#26262A] space-y-2.5">
+      <div key={idx} className="p-4 rounded-[14px] bg-[var(--rupyo-surface)] border border-[var(--rupyo-border)] space-y-2.5">
         <div className="flex items-center justify-between">
           <SkeletonBlock className="h-4 w-1/2" />
           <SkeletonBlock className="h-4 w-16" />

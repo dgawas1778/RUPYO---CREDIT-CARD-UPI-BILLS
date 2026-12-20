@@ -45,7 +45,7 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
             animate={{ y: 0 }}
             exit={{ y: '100%' }}
             transition={{ type: 'spring', damping: 30, stiffness: 320 }}
-            className="relative z-10 w-full max-w-[430px] max-h-[88vh] flex flex-col rounded-t-3xl bg-[var(--rupyo-surface)] border-t border-x border-[var(--rupyo-border)] shadow-2xl"
+            className="relative z-10 w-full md:max-w-[468px] lg:max-w-[430px] max-h-[88vh] flex flex-col rounded-t-[24px] bg-[var(--rupyo-surface)] border-t border-x border-[var(--rupyo-border)] shadow-2xl"
           >
             <div className="pt-3 pb-1 flex justify-center shrink-0">
               <div className="w-10 h-1.5 rounded-full bg-[var(--rupyo-border)]" />

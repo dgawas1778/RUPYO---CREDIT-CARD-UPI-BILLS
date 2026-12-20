@@ -22,7 +22,19 @@ export interface PaymentExecutionResult {
   timestamp: string;
   cashbackEarned: number;
   coinsEarned: number;
+  statusReason?: string;
+  settleAfter?: number | null;
   message: string;
+  state: AppState;
+}
+
+export interface PaymentStatusCheckResult {
+  ok: boolean;
+  status: TransactionStatus;
+  reason: string;
+  retryAfterSeconds?: number;
+  cashbackEarned?: number;
+  coinsEarned?: number;
   state: AppState;
 }
 
@@ -39,8 +51,7 @@ export const paymentService = {
     recipientVpa: string;
     merchantId?: string;
     sourceBankId: string;
-    amount: number;
-    simulateOutcome?: TransactionStatus;
+    amount: string | number;
     idempotencyKey: string;
   }): Promise<PaymentExecutionResult> {
     try {
@@ -67,7 +78,6 @@ export const paymentService = {
     sourceBankId: string;
     paymentMethod: string;
     amount: number;
-    simulateOutcome?: TransactionStatus;
     idempotencyKey: string;
   }): Promise<PaymentExecutionResult> {
     try {
@@ -83,6 +93,13 @@ export const paymentService = {
       }
       throw err;
     }
+  },
+
+  async checkPaymentStatus(txnId: string): Promise<PaymentStatusCheckResult> {
+    return apiFetch<PaymentStatusCheckResult>(`/api/payments/${txnId}/check-status`, {
+      method: 'POST',
+      body: {},
+    });
   },
 
   async reconcilePending(txnId: string, outcome: 'Success' | 'Failed'): Promise<{ ok: boolean; status: string; state: AppState }> {

@@ -53,8 +53,8 @@ const RupyoShell: React.FC = () => {
 
   return (
     <div className="min-h-screen w-full bg-[var(--rupyo-backdrop)] flex flex-col items-center justify-center sm:py-6 sm:px-4 transition-colors duration-200">
-      {/* Centered Mobile App Shell (375px–430px) */}
-      <div className="w-full max-w-[430px] min-h-screen sm:min-h-[844px] sm:max-h-[900px] sm:rounded-[36px] bg-[var(--rupyo-shell)] sm:border sm:border-[var(--rupyo-border)] sm:shadow-[0_30px_90px_rgba(0,0,0,0.42)] flex flex-col overflow-hidden relative transition-colors duration-200">
+      {/* Centered Mobile Shell (mobile full-width, tablet ~468px, desktop ~430px) */}
+      <div className="w-full md:max-w-[468px] lg:max-w-[430px] min-h-screen sm:min-h-[820px] sm:max-h-[900px] sm:rounded-[32px] bg-[var(--rupyo-shell)] sm:border sm:border-[var(--rupyo-border)] sm:shadow-[0_24px_64px_rgba(0,0,0,0.22)] dark:sm:shadow-[0_30px_80px_rgba(0,0,0,0.5)] flex flex-col overflow-hidden relative transition-colors duration-200">
         <main className="flex-1 overflow-y-auto no-scrollbar">{renderMainContent()}</main>
         {showFloatingRyo && <RyoAiWidget />}
         {showBottomNav && <BottomNav />}

@@ -1,24 +1,36 @@
 import React, { useMemo, useState } from 'react';
 import {
-  ArrowDownLeft,
-  ArrowUpRight,
   BadgePercent,
   Building,
   Search,
   Send,
   Settings2,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { AuthorizationSheet } from '../../components/common/AuthorizationSheet';
 import { BottomSheet } from '../../components/common/BottomSheet';
 import { NeoCard } from '../../components/common/NeoCard';
-import { PaymentResultData, PaymentResultView } from '../../components/common/PaymentResultView';
+import { PaymentResultView } from '../../components/common/PaymentResultView';
 import { QrScannerViewport } from '../../components/common/QrScannerViewport';
+import { TxnCategoryIcon } from '../../components/common/TxnCategoryIcon';
 import { useApp } from '../../context/AppContext';
+import { usePaymentProcessor } from '../../hooks/usePaymentProcessor';
 import { paymentService } from '../../services/paymentService';
 import { Transaction, TransactionKind, TransactionStatus } from '../../types';
 import { evaluateUpiCashback } from '../../utils/cashback';
 import { formatINR } from '../../utils/formatters';
 import { t } from '../../utils/i18n';
+import {
+  sanitizeUpiAmountInput,
+  validateUpiAmountInput,
+} from '../../../shared/paymentValidation';
+import {
+  formatTxnAmountDisplay,
+  getTxnAmountColorClass,
+  getTxnReceiptHeaderClass,
+  getTxnStatusTextClass,
+  shouldShowTxnRowStatus,
+} from '../../utils/transactionDisplay';
 
 const QUICK_PAYEES = [
   { name: 'Swiggy Checkout', vpa: 'swiggy@icici', merchantId: 'm-swiggy', defaultAmt: '690', partner: true },
@@ -45,7 +57,7 @@ export const PayScreen: React.FC = () => {
     setPayViewMode,
     setActiveTab,
     replaceServerState,
-    reconcilePendingTransaction,
+    checkPendingTransactionStatus,
     setPrimaryBank,
     toggleUpiLite,
     updateBankVpa,
@@ -53,15 +65,22 @@ export const PayScreen: React.FC = () => {
     showToast,
   } = useApp();
 
+  const {
+    paymentResult,
+    setPaymentResult,
+    clearPaymentResult,
+    isProcessing,
+    submittingRef,
+    runPayment,
+  } = usePaymentProcessor();
   const [vpaInput, setVpaInput] = useState('');
   const [recipient, setRecipient] = useState<{ name: string; vpa: string; merchantId?: string } | null>(null);
   const [amount, setAmount] = useState('');
   const [sourceBankId, setSourceBankId] = useState(
     state.bankAccounts.find((b) => b.isPrimary)?.id || state.bankAccounts[0]?.id || ''
   );
-  const [simulateOutcome, setSimulateOutcome] = useState<TransactionStatus>('Success');
   const [authOpen, setAuthOpen] = useState(false);
-  const [paymentResult, setPaymentResult] = useState<PaymentResultData | null>(null);
+  const [checkingTxnId, setCheckingTxnId] = useState<string | null>(null);
 
   const [upiManageOpen, setUpiManageOpen] = useState(false);
   const [customVpaEdit, setCustomVpaEdit] = useState(state.bankAccounts[0]?.vpa || 'aarav.k@rupyo');
@@ -71,6 +90,7 @@ export const PayScreen: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [kindFilter, setKindFilter] = useState<'All' | TransactionKind>('All');
   const [statusFilter, setStatusFilter] = useState<'All' | TransactionStatus>('All');
+  const [showCategoryFilters, setShowCategoryFilters] = useState(false);
   const [selectedTxn, setSelectedTxn] = useState<Transaction | null>(null);
 
   const filteredTxns = useMemo(() => {
@@ -87,11 +107,16 @@ export const PayScreen: React.FC = () => {
     });
   }, [state.transactions, kindFilter, statusFilter, searchQuery]);
 
+  const amountValidation = useMemo(
+    () => (amount.trim() ? validateUpiAmountInput(amount) : { valid: false as const, error: undefined }),
+    [amount]
+  );
+
   const upiCashback = recipient
     ? evaluateUpiCashback(
         recipient.name,
         recipient.vpa,
-        Number(amount) || 0,
+        amountValidation.valid && amountValidation.normalizedAmount ? amountValidation.normalizedAmount : 0,
         state.cashbackMerchants,
         state.cashbackOptimiser.remainingCap
       )
@@ -119,67 +144,44 @@ export const PayScreen: React.FC = () => {
 
     setRecipient({ name: displayName, vpa: resolvedVpa, merchantId: matchedQuick?.merchantId });
     setAmount(matchedQuick?.defaultAmt || '500');
-    setPaymentResult(null);
+    clearPaymentResult();
   };
 
   const handleExecuteUpi = async () => {
-    if (!recipient) return;
-    const amt = Number(amount);
-    if (!Number.isFinite(amt) || amt <= 0) return;
+    if (!recipient || submittingRef.current || isProcessing) return;
+    const checked = validateUpiAmountInput(amount);
+    if (!checked.valid || checked.normalizedAmount === undefined) {
+      showToast(checked.error || 'Please enter a valid payment amount.', 'amber');
+      return;
+    }
+    const amt = checked.normalizedAmount;
+    const rawValidatedAmount = amount.trim();
 
     const sourceLabel = selectedSourceBank
       ? `${selectedSourceBank.bankName} (${selectedSourceBank.maskedAccount})`
       : 'Linked UPI Account';
 
     setAuthOpen(false);
-    setPaymentResult({
-      phase: 'PROCESSING',
-      status: 'Pending',
-      title: recipient.name,
-      subtitle: recipient.vpa,
-      amount: amt,
-      referenceId: 'Processing...',
-      timestamp: 'Now',
-      paymentSource: sourceLabel,
-      cashbackEarned: 0,
-      message: 'Transmitting NPCI UPI collect/pay request...',
-    });
-
     const idempotencyKey = `upi-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    const res = await paymentService.executeUpiPayment({
-      recipientName: recipient.name,
-      recipientVpa: recipient.vpa,
-      merchantId: recipient.merchantId,
-      sourceBankId: selectedSourceBank?.id || '',
-      amount: amt,
-      simulateOutcome,
-      idempotencyKey,
-    });
 
-    if (res.state) {
-      replaceServerState(res.state);
-    }
-
-    setPaymentResult({
-      transactionId: res.transactionId,
-      phase: 'DONE',
-      status: res.status,
+    await runPayment({
       title: recipient.name,
       subtitle: recipient.vpa,
-      amount: res.amount || amt,
-      referenceId: res.referenceId,
-      timestamp: res.timestamp,
+      amount: amt,
+      paymentMethod: 'UPI',
       paymentSource: sourceLabel,
-      cashbackEarned: res.cashbackEarned || 0,
-      message: res.message,
+      fallbackErrorMessage: 'Unable to reach payment gateway. Please try again.',
+      execute: () =>
+        paymentService.executeUpiPayment({
+          recipientName: recipient.name,
+          recipientVpa: recipient.vpa,
+          merchantId: recipient.merchantId,
+          sourceBankId: selectedSourceBank?.id || '',
+          amount: rawValidatedAmount,
+          idempotencyKey,
+        }),
+      onStateUpdate: replaceServerState,
     });
-  };
-
-  const getTxnAmountColor = (txn: Transaction): string => {
-    if (txn.status === 'Pending') return 'text-[#FFB800]';
-    if (txn.status === 'Failed') return 'text-[#FF3B30]';
-    if (txn.direction === 'credit') return 'text-[#00E54F]';
-    return 'text-[#FF3B30]';
   };
 
   return (
@@ -240,22 +242,24 @@ export const PayScreen: React.FC = () => {
             }}
             onRetry={() => {
               setPaymentResult(null);
-              setSimulateOutcome('Success');
               setAuthOpen(true);
             }}
-            onReconcile={
+            onCheckStatus={
               paymentResult.transactionId && paymentResult.status === 'Pending'
-                ? async (outcome) => {
-                    await reconcilePendingTransaction(paymentResult.transactionId!, outcome);
+                ? async () => {
+                    const checked = await checkPendingTransactionStatus(paymentResult.transactionId!);
                     setPaymentResult((prev) =>
                       prev
                         ? {
                             ...prev,
-                            status: outcome,
-                            message:
-                              outcome === 'Success'
-                                ? 'NPCI confirmed settlement cleanly with no duplicate debit.'
-                                : 'Hold released back to your available bank balance.',
+                            status: checked.status,
+                            statusReason: checked.reason,
+                            cashbackEarned: checked.cashbackEarned ?? prev.cashbackEarned,
+                            settleAfter:
+                              checked.status === 'Pending' && checked.retryAfterSeconds
+                                ? Date.now() + checked.retryAfterSeconds * 1000
+                                : null,
+                            message: checked.reason,
                           }
                         : null
                     );
@@ -282,18 +286,40 @@ export const PayScreen: React.FC = () => {
             </div>
 
             <div className="space-y-2">
-              <label className="block text-xs font-medium text-[var(--rupyo-muted)]" htmlFor="upi-amount">
-                Amount (₹)
-              </label>
+              <div className="flex items-center justify-between gap-2">
+                <label className="block text-xs font-medium text-[var(--rupyo-muted)]" htmlFor="upi-amount">
+                  Amount (₹)
+                </label>
+                <span className="text-[11px] text-[var(--rupyo-muted)] tabular-nums">
+                  ₹1 – ₹1,00,000 (simulated demo cap)
+                </span>
+              </div>
               <input
                 id="upi-amount"
-                type="number"
-                min={1}
+                type="text"
+                inputMode="decimal"
+                maxLength={10}
                 value={amount}
-                onChange={(e) => setAmount(e.target.value)}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  if (raw.startsWith('-')) {
+                    setAmount('');
+                    showToast('Negative amounts are not allowed.', 'amber');
+                    return;
+                  }
+                  setAmount(sanitizeUpiAmountInput(raw));
+                }}
                 placeholder="0"
-                className="w-full min-h-[56px] px-4 rounded-xl bg-[var(--rupyo-inset)] border border-[var(--rupyo-border)] text-3xl font-bold font-mono-tabular text-[var(--rupyo-text)] focus:outline-none focus:border-[var(--rupyo-accent)]"
+                aria-invalid={Boolean(amount.trim() && !amountValidation.valid)}
+                className={`w-full min-h-[56px] px-4 rounded-xl bg-[var(--rupyo-inset)] border text-3xl font-bold font-mono-tabular text-[var(--rupyo-text)] focus:outline-none ${
+                  amount.trim() && !amountValidation.valid
+                    ? 'border-[var(--rupyo-crimson)] focus:border-[var(--rupyo-crimson)]'
+                    : 'border-[var(--rupyo-border)] focus:border-[var(--rupyo-accent)]'
+                }`}
               />
+              {amount.trim() && !amountValidation.valid && amountValidation.error && (
+                <p className="text-xs text-[var(--rupyo-crimson)]">{amountValidation.error}</p>
+              )}
               <div className="flex gap-2">
                 {['200', '500', '1000', '2500'].map((preset) => (
                   <button
@@ -302,7 +328,7 @@ export const PayScreen: React.FC = () => {
                     onClick={() => setAmount(preset)}
                     className="flex-1 min-h-[40px] rounded-lg bg-[var(--rupyo-inset)] border border-[var(--rupyo-border)] text-xs font-mono-tabular text-[var(--rupyo-text)] hover:border-[var(--rupyo-accent)]"
                   >
-                    +₹{preset}
+                    +₹{Number(preset).toLocaleString('en-IN')}
                   </button>
                 ))}
               </div>
@@ -313,7 +339,7 @@ export const PayScreen: React.FC = () => {
               <div
                 className={`p-3 rounded-xl border flex items-center justify-between gap-2 text-xs ${
                   upiCashback.eligible
-                    ? 'bg-[#00E54F]/10 border-[#00E54F]/40 text-[var(--rupyo-accent)]'
+                    ? 'bg-[var(--rupyo-accent-bg)] border-[var(--rupyo-accent)]/35 text-[var(--rupyo-accent)]'
                     : 'neo-inset text-[var(--rupyo-muted)]'
                 }`}
               >
@@ -347,34 +373,23 @@ export const PayScreen: React.FC = () => {
               </select>
             </div>
 
-            <div className="p-3 rounded-xl neo-inset flex items-center justify-between gap-2">
-              <span className="text-xs text-[var(--rupyo-muted)]">Settlement Outcome:</span>
-              <div className="flex gap-1.5">
-                {(['Success', 'Pending', 'Failed'] as const).map((status) => (
-                  <button
-                    key={status}
-                    type="button"
-                    onClick={() => setSimulateOutcome(status)}
-                    className={`px-2.5 min-h-[34px] rounded-lg text-[11px] font-medium ${
-                      simulateOutcome === status
-                        ? 'bg-[var(--rupyo-surface)] text-[var(--rupyo-text)] border border-[var(--rupyo-accent)]'
-                        : 'text-[var(--rupyo-muted)]'
-                    }`}
-                  >
-                    {status}
-                  </button>
-                ))}
-              </div>
-            </div>
-
             <button
               type="button"
-              disabled={!amount || Number(amount) <= 0}
-              onClick={() => setAuthOpen(true)}
+              disabled={!amountValidation.valid}
+              onClick={() => {
+                if (amountValidation.valid) {
+                  setAuthOpen(true);
+                }
+              }}
               className="w-full min-h-[50px] rounded-xl neo-button-volt font-semibold text-sm disabled:opacity-45"
             >
-              Pay {amount && Number(amount) > 0 ? formatINR(Number(amount)) : 'Now'}
+              {amountValidation.valid && amountValidation.formatted
+                ? `Confirm & Pay ${amountValidation.formatted}`
+                : 'Confirm & Pay'}
             </button>
+            <p className="text-[11px] text-center text-[var(--rupyo-muted)]">
+              Simulated educational MVP payment — no real money is debited.
+            </p>
           </NeoCard>
         ) : (
           <>
@@ -438,52 +453,92 @@ export const PayScreen: React.FC = () => {
           </>
         )
       ) : (
-        /* Transaction History View with Strict RED / GREEN / YELLOW Coding */
-        <div className="space-y-4">
-          <div className="relative">
-            <Search className="w-4 h-4 text-[var(--rupyo-muted)] absolute left-3.5 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search merchant, VPA, or reference ID"
-              className="w-full min-h-[48px] pl-10 pr-4 rounded-xl bg-[var(--rupyo-surface)] border border-[var(--rupyo-border)] text-sm text-[var(--rupyo-text)] placeholder:text-[var(--rupyo-muted)] focus:outline-none focus:border-[var(--rupyo-accent)]"
-            />
+        /* Transaction History View with Status Tabs & Collapsible Category Filters */
+        <div className="space-y-3.5">
+          <div className="flex items-center gap-2">
+            <div className="relative flex-1">
+              <Search className="w-4 h-4 text-[var(--rupyo-muted)] absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search payee, VPA, or reference"
+                className="w-full min-h-[46px] pl-10 pr-4 rounded-xl bg-[var(--rupyo-surface)] border border-[var(--rupyo-border)] text-sm text-[var(--rupyo-text)] placeholder:text-[var(--rupyo-muted)] focus:outline-none focus:border-[var(--rupyo-accent)]"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowCategoryFilters((v) => !v)}
+              aria-expanded={showCategoryFilters}
+              className={`min-h-[46px] px-3 rounded-xl border text-xs font-medium flex items-center gap-1.5 shrink-0 transition-colors ${
+                showCategoryFilters || kindFilter !== 'All'
+                  ? 'bg-[var(--rupyo-accent-bg)] border-[var(--rupyo-accent)]/40 text-[var(--rupyo-accent)]'
+                  : 'bg-[var(--rupyo-surface)] border-[var(--rupyo-border)] text-[var(--rupyo-text)]'
+              }`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span>Filters{kindFilter !== 'All' ? ' (1)' : ''}</span>
+            </button>
           </div>
 
-          <div className="flex gap-1.5 overflow-x-auto no-scrollbar">
-            {(['All', 'UPI', 'Card Bill', 'Utility Bill', 'Loan EMI', 'Cashback', 'Reward'] as const).map((k) => (
+          {/* Primary Status Tabs */}
+          <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-[var(--rupyo-inset)] border border-[var(--rupyo-border)]">
+            {(
+              [
+                { id: 'All', label: 'All' },
+                { id: 'Success', label: 'Successful' },
+                { id: 'Pending', label: 'Pending' },
+                { id: 'Failed', label: 'Failed' },
+              ] as const
+            ).map((st) => (
               <button
-                key={k}
+                key={st.id}
                 type="button"
-                onClick={() => setKindFilter(k)}
-                className={`shrink-0 min-h-[40px] px-3.5 rounded-xl text-xs font-medium border ${
-                  kindFilter === k
-                    ? 'bg-[var(--rupyo-surface)] border-[var(--rupyo-accent)] text-[var(--rupyo-text)]'
-                    : 'bg-[var(--rupyo-inset)] border-[var(--rupyo-border)] text-[var(--rupyo-muted)]'
+                onClick={() => setStatusFilter(st.id)}
+                className={`min-h-[38px] rounded-lg text-[11px] font-semibold transition-colors ${
+                  statusFilter === st.id
+                    ? 'bg-[var(--rupyo-surface)] text-[var(--rupyo-text)] shadow-sm'
+                    : 'text-[var(--rupyo-muted)] hover:text-[var(--rupyo-text)]'
                 }`}
               >
-                {k}
+                {st.label}
               </button>
             ))}
           </div>
 
-          <div className="flex gap-1.5">
-            {(['All', 'Success', 'Pending', 'Failed'] as const).map((st) => (
-              <button
-                key={st}
-                type="button"
-                onClick={() => setStatusFilter(st)}
-                className={`flex-1 min-h-[38px] rounded-lg text-xs font-medium border ${
-                  statusFilter === st
-                    ? 'bg-[var(--rupyo-surface)] border-[var(--rupyo-text)]/40 text-[var(--rupyo-text)]'
-                    : 'bg-[var(--rupyo-inset)] border-[var(--rupyo-border)] text-[var(--rupyo-muted)]'
-                }`}
-              >
-                {st}
-              </button>
-            ))}
-          </div>
+          {/* Collapsible Secondary Category Filters */}
+          {showCategoryFilters && (
+            <div className="p-3 rounded-xl neo-inset space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-medium text-[var(--rupyo-muted)]">Category</span>
+                {kindFilter !== 'All' && (
+                  <button
+                    type="button"
+                    onClick={() => setKindFilter('All')}
+                    className="text-[11px] font-medium text-[var(--rupyo-accent)]"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {(['All', 'UPI', 'Card Bill', 'Utility Bill', 'Loan EMI', 'Cashback', 'Reward'] as const).map((k) => (
+                  <button
+                    key={k}
+                    type="button"
+                    onClick={() => setKindFilter(k)}
+                    className={`min-h-[34px] px-3 rounded-lg text-xs font-medium border ${
+                      kindFilter === k
+                        ? 'bg-[var(--rupyo-surface)] border-[var(--rupyo-accent)] text-[var(--rupyo-accent)]'
+                        : 'bg-[var(--rupyo-surface)]/60 border-[var(--rupyo-border)] text-[var(--rupyo-muted)]'
+                    }`}
+                  >
+                    {k}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           {filteredTxns.length === 0 ? (
             <NeoCard className="p-6 text-center space-y-3">
@@ -496,68 +551,43 @@ export const PayScreen: React.FC = () => {
                   setKindFilter('All');
                   setStatusFilter('All');
                 }}
-                className="min-h-[44px] px-4 rounded-xl neo-button-volt text-xs font-semibold"
+                className="min-h-[42px] px-4 rounded-xl neo-button-volt text-xs font-semibold"
               >
                 Reset Filters
               </button>
             </NeoCard>
           ) : (
             <div className="space-y-2">
-              {filteredTxns.map((txn) => {
-                const isCredit = txn.direction === 'credit';
-                const isPending = txn.status === 'Pending';
-                const isFailed = txn.status === 'Failed';
-
-                return (
+              {filteredTxns.map((txn) => (
                   <button
                     key={txn.id}
                     type="button"
                     onClick={() => setSelectedTxn(txn)}
-                    className="w-full p-3.5 rounded-2xl neo-card flex items-center justify-between gap-3 text-left hover:border-[var(--rupyo-accent)]"
+                    className="w-full p-3.5 rounded-[14px] neo-card flex items-center justify-between gap-3 text-left hover:border-[var(--rupyo-accent)] transition-colors"
                   >
                     <div className="flex items-center gap-3 min-w-0">
-                      <div className="w-10 h-10 rounded-xl neo-inset flex items-center justify-center shrink-0">
-                        {isCredit ? (
-                          <ArrowDownLeft className="w-4 h-4 text-[#00E54F]" />
-                        ) : (
-                          <ArrowUpRight
-                            className={`w-4 h-4 ${isPending ? 'text-[#FFB800]' : 'text-[#FF3B30]'}`}
-                          />
-                        )}
+                      <div className="w-9 h-9 rounded-xl neo-inset flex items-center justify-center shrink-0">
+                        <TxnCategoryIcon kind={txn.kind} />
                       </div>
                       <div className="min-w-0">
-                        <p className="text-sm font-semibold text-[var(--rupyo-text)] truncate">{txn.title}</p>
+                        <p className="text-sm font-medium text-[var(--rupyo-text)] truncate">{txn.title}</p>
                         <p className="text-xs text-[var(--rupyo-muted)] truncate">
                           {txn.kind} · {txn.timestamp}
                         </p>
                       </div>
                     </div>
                     <div className="text-right shrink-0">
-                      <p className={`text-sm font-bold font-mono-tabular ${getTxnAmountColor(txn)}`}>
-                        {isCredit ? '+' : isPending || isFailed ? '' : '-'}
-                        {txn.kind === 'Reward' && txn.direction === 'debit'
-                          ? `${txn.amount.toLocaleString('en-IN')} Coins`
-                          : formatINR(txn.amount)}
+                      <p className={`text-sm font-semibold font-mono-tabular ${getTxnAmountColorClass(txn)}`}>
+                        {formatTxnAmountDisplay(txn, 'Coins')}
                       </p>
-                      <p
-                        className={`text-[11px] font-medium ${
-                          txn.cashbackEarned
-                            ? 'text-[#00E54F]'
-                            : txn.status === 'Success'
-                            ? isCredit
-                              ? 'text-[#00E54F]'
-                              : 'text-[var(--rupyo-muted)]'
-                            : txn.status === 'Pending'
-                            ? 'text-[#FFB800]'
-                            : 'text-[#FF3B30]'
-                        }`}
-                      >
-                        {txn.cashbackEarned ? `+${formatINR(txn.cashbackEarned)} Cashback` : txn.status}
-                      </p>
+                      {shouldShowTxnRowStatus(txn) && (
+                        <p className={`text-[11px] ${getTxnStatusTextClass(txn)}`}>
+                          {txn.status}
+                        </p>
+                      )}
                     </div>
                   </button>
-                );
-              })}
+              ))}
             </div>
           )}
         </div>
@@ -566,7 +596,7 @@ export const PayScreen: React.FC = () => {
       <AuthorizationSheet
         open={authOpen}
         onClose={() => setAuthOpen(false)}
-        amount={Number(amount) || 0}
+        amount={amountValidation.valid && amountValidation.normalizedAmount ? amountValidation.normalizedAmount : 0}
         title={`Pay ${recipient?.name || ''}`}
         subtitle={recipient?.vpa || ''}
         onAuthorized={handleExecuteUpi}
@@ -582,31 +612,22 @@ export const PayScreen: React.FC = () => {
         {selectedTxn && (
           <div className="space-y-4">
             <div className="p-4 rounded-2xl neo-inset text-center space-y-1">
-              <p
-                className={`text-xs font-semibold ${
-                  selectedTxn.status === 'Pending'
-                    ? 'text-[#FFB800]'
-                    : selectedTxn.status === 'Failed'
-                    ? 'text-[#FF3B30]'
-                    : 'text-[#00E54F]'
-                }`}
-              >
-                {selectedTxn.kind} · {selectedTxn.status}
+              <p className={`text-xs font-semibold ${getTxnReceiptHeaderClass(selectedTxn)}`}>
+                {selectedTxn.kind} · {selectedTxn.status === 'Success' ? 'Successful' : selectedTxn.status}
               </p>
-              <p className={`text-2xl font-bold font-mono-tabular ${getTxnAmountColor(selectedTxn)}`}>
-                {selectedTxn.direction === 'credit' ? '+' : selectedTxn.status === 'Success' ? '-' : ''}
-                {selectedTxn.kind === 'Reward' && selectedTxn.direction === 'debit'
-                  ? `${selectedTxn.amount.toLocaleString('en-IN')} Coins`
-                  : formatINR(selectedTxn.amount)}
+              <p className={`text-2xl font-bold font-mono-tabular ${getTxnAmountColorClass(selectedTxn)}`}>
+                {formatTxnAmountDisplay(selectedTxn, 'Coins')}
               </p>
               <p className="text-[11px] text-[var(--rupyo-muted)]">
-                {selectedTxn.status === 'Failed'
-                  ? selectedTxn.failureReason || t(state.language, 'failureNotice')
-                  : selectedTxn.status === 'Pending'
-                  ? t(state.language, 'txnExplanationPending')
-                  : selectedTxn.direction === 'credit'
-                  ? t(state.language, 'txnExplanationCredit')
-                  : t(state.language, 'txnExplanationDebit')}
+                {selectedTxn.statusReason ||
+                  selectedTxn.failureReason ||
+                  (selectedTxn.status === 'Failed'
+                    ? t(state.language, 'failureNotice')
+                    : selectedTxn.status === 'Pending'
+                    ? t(state.language, 'txnExplanationPending')
+                    : selectedTxn.direction === 'credit'
+                    ? t(state.language, 'txnExplanationCredit')
+                    : t(state.language, 'txnExplanationDebit'))}
               </p>
             </div>
 
@@ -625,16 +646,16 @@ export const PayScreen: React.FC = () => {
               </div>
               {selectedTxn.cashbackEarned ? (
                 <div className="flex justify-between py-1.5">
-                  <span className="text-[#00E54F]">Cashback Credited</span>
-                  <span className="font-mono-tabular font-semibold text-[#00E54F]">
+                  <span className="text-[var(--rupyo-accent)]">Cashback Credited</span>
+                  <span className="font-mono-tabular font-semibold text-[var(--rupyo-accent)]">
                     +{formatINR(selectedTxn.cashbackEarned)}
                   </span>
                 </div>
               ) : null}
               {selectedTxn.coinsEarned ? (
                 <div className="flex justify-between py-1.5">
-                  <span className="text-[#00E54F]">Coins Earned</span>
-                  <span className="font-mono-tabular text-[#00E54F]">
+                  <span className="text-[var(--rupyo-accent)]">Coins Earned</span>
+                  <span className="font-mono-tabular text-[var(--rupyo-accent)]">
                     +{selectedTxn.coinsEarned.toLocaleString('en-IN')}
                   </span>
                 </div>
@@ -642,30 +663,45 @@ export const PayScreen: React.FC = () => {
             </div>
 
             {selectedTxn.status === 'Pending' && (
-              <div className="p-3 rounded-2xl bg-[#FFB800]/10 border border-[#FFB800]/35 space-y-2">
-                <p className="text-xs font-semibold text-[#FFB800]">Reconcile Pending Settlement</p>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await reconcilePendingTransaction(selectedTxn.id, 'Success');
-                      setSelectedTxn(null);
-                    }}
-                    className="min-h-[42px] px-2 rounded-xl bg-[#00E54F] text-[#061A0C] text-xs font-semibold"
-                  >
-                    {t(state.language, 'reconcileSuccess')}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await reconcilePendingTransaction(selectedTxn.id, 'Failed');
-                      setSelectedTxn(null);
-                    }}
-                    className="min-h-[42px] px-2 rounded-xl bg-[var(--rupyo-surface)] border border-[var(--rupyo-border)] text-xs font-medium text-[var(--rupyo-text)]"
-                  >
-                    {t(state.language, 'reconcileRelease')}
-                  </button>
+              <div className="p-3 rounded-xl bg-[var(--rupyo-amber-bg)] border border-[var(--rupyo-amber)]/35 flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-[var(--rupyo-amber)]">Settlement in progress</p>
+                  <p className="text-[11px] text-[var(--rupyo-muted)]">Check for updated bank status</p>
                 </div>
+                <button
+                  type="button"
+                  disabled={checkingTxnId === selectedTxn.id}
+                  onClick={async () => {
+                    setCheckingTxnId(selectedTxn.id);
+                    try {
+                      const checked = await checkPendingTransactionStatus(selectedTxn.id);
+                      if (checked.status !== 'Pending') {
+                        setSelectedTxn((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                status: checked.status,
+                                statusReason: checked.reason,
+                                failureReason: checked.reason,
+                              }
+                            : null
+                        );
+                      } else {
+                        showToast(
+                          checked.retryAfterSeconds
+                            ? `Still pending — check again in ${checked.retryAfterSeconds}s`
+                            : 'Still awaiting confirmation',
+                          'amber'
+                        );
+                      }
+                    } finally {
+                      setCheckingTxnId(null);
+                    }
+                  }}
+                  className="min-h-[40px] px-3.5 rounded-xl bg-[var(--rupyo-surface)] border border-[var(--rupyo-amber)]/45 text-xs font-semibold text-[var(--rupyo-amber)] disabled:opacity-50 shrink-0"
+                >
+                  {checkingTxnId === selectedTxn.id ? 'Checking...' : 'Check Status'}
+                </button>
               </div>
             )}
           </div>
@@ -693,7 +729,7 @@ export const PayScreen: React.FC = () => {
                       {bank.vpa} · {bank.ifsc} · {bank.accountType}
                     </p>
                     {(bank.pendingDebits > 0 || bank.applicableHolds > 0) && (
-                      <p className="text-[11px] text-[#FFB800] font-mono-tabular mt-0.5">
+                      <p className="text-[11px] text-[var(--rupyo-amber)] font-mono-tabular mt-0.5">
                         Ledger {formatINR(bank.ledgerBalance)} · Holds/Pending{' '}
                         {formatINR(bank.pendingDebits + bank.applicableHolds)}
                       </p>
@@ -714,7 +750,7 @@ export const PayScreen: React.FC = () => {
                   onClick={() => setPrimaryBank(bank.id)}
                   className={`min-h-[40px] px-3 rounded-xl text-xs font-medium border ${
                     bank.isPrimary
-                      ? 'bg-[#00E54F]/15 border-[#00E54F] text-[var(--rupyo-accent)]'
+                      ? 'bg-[var(--rupyo-accent-bg)] border-[var(--rupyo-accent)] text-[var(--rupyo-accent)]'
                       : 'bg-[var(--rupyo-inset)] border-[var(--rupyo-border)] text-[var(--rupyo-muted)]'
                   }`}
                 >

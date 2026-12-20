@@ -102,6 +102,7 @@ export const authService = {
     email: string;
     pan: string;
     mpin: string;
+    confirmMpin: string;
     biometricEnabled: boolean;
     forceLowScore?: boolean;
   }): Promise<{ token: string; state: AppState }> {
@@ -111,6 +112,57 @@ export const authService = {
     });
     setAuthToken(res.token);
     return res;
+  },
+
+  async updateEmail(email: string): Promise<{ state: AppState; message: string }> {
+    return apiFetch<{ state: AppState; message: string }>('/api/profile/email', {
+      method: 'PUT',
+      body: { email },
+    });
+  },
+
+  async sendEmailOtp(): Promise<
+    OtpSendResult & { maskedEmail?: string; providerConfigured?: boolean; state?: AppState }
+  > {
+    try {
+      return await apiFetch<
+        OtpSendResult & { maskedEmail?: string; providerConfigured?: boolean; state?: AppState }
+      >('/api/auth/email-otp/send', {
+        method: 'POST',
+      });
+    } catch (err) {
+      const e = err as Error & {
+        payload?: Partial<OtpSendResult & { maskedEmail?: string; providerConfigured?: boolean }>;
+      };
+      return {
+        success: false,
+        authMode: e.payload?.authMode ?? 'external_adapter',
+        providerConfigured: e.payload?.providerConfigured,
+        expiresInSeconds: 0,
+        resendAfterSeconds: e.payload?.resendAfterSeconds ?? 0,
+        maskedEmail: e.payload?.maskedEmail,
+        message: e.message || 'Unable to generate email verification OTP.',
+      };
+    }
+  },
+
+  async verifyEmailOtp(params: {
+    otpSessionId: string;
+    otp: string;
+  }): Promise<OtpVerifyResult & { state?: AppState }> {
+    try {
+      return await apiFetch<OtpVerifyResult & { state?: AppState }>('/api/auth/email-otp/verify', {
+        method: 'POST',
+        body: params,
+      });
+    } catch (err) {
+      const e = err as Error & { payload?: Partial<OtpVerifyResult> };
+      return {
+        verified: false,
+        message: e.message || 'Email OTP verification failed.',
+        remainingAttempts: e.payload?.remainingAttempts,
+      };
+    }
   },
 
   async quickAccessMember(mobile = '9820451930'): Promise<{ token: string; state: AppState }> {

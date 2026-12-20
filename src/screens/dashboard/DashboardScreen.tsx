@@ -1,30 +1,33 @@
 import React, { useState } from 'react';
 import {
   AlertTriangle,
-  ArrowDownLeft,
-  ArrowUpRight,
   Award,
-  BadgePercent,
   Bell,
   CheckCircle2,
   ChevronRight,
   Clock,
   CreditCard,
   Gauge,
-  Languages,
   QrCode,
-  Send,
-  Settings,
   ShieldAlert,
-  Wallet,
+  ShieldCheck,
+  TrendingUp,
 } from 'lucide-react';
 import { BottomSheet } from '../../components/common/BottomSheet';
 import { NeoCard } from '../../components/common/NeoCard';
+import { TxnCategoryIcon } from '../../components/common/TxnCategoryIcon';
 import { useApp } from '../../context/AppContext';
 import { RUPYO_APP_ICON_URL } from '../../data/mockData';
 import { Transaction } from '../../types';
 import { formatINR } from '../../utils/formatters';
 import { t } from '../../utils/i18n';
+import {
+  formatTxnAmountDisplay,
+  getTxnAmountColorClass,
+  getTxnReceiptHeaderClass,
+  getTxnStatusTextClass,
+  shouldShowTxnRowStatus,
+} from '../../utils/transactionDisplay';
 
 export const DashboardScreen: React.FC = () => {
   const {
@@ -32,9 +35,8 @@ export const DashboardScreen: React.FC = () => {
     setActiveTab,
     openRoute,
     openPayHistory,
-    setLanguage,
     redeemCashbackWallet,
-    reconcilePendingTransaction,
+    checkPendingTransactionStatus,
     showToast,
   } = useApp();
 
@@ -51,253 +53,192 @@ export const DashboardScreen: React.FC = () => {
   const optimiser = state.cashbackOptimiser;
 
   const totalDues = state.linkedCards.reduce((sum, c) => sum + c.currentDue, 0);
-  const totalLimit = state.linkedCards.reduce((sum, c) => sum + c.creditLimit, 0);
-  const overallUtil = totalLimit > 0 ? Math.round((totalDues / totalLimit) * 100) : 0;
-
   const urgentCard =
     [...state.linkedCards]
       .filter((c) => c.currentDue > 0)
       .sort((a, b) => a.urgentDaysLeft - b.urgentDaysLeft)[0] || null;
 
   const activeProtectAlerts = state.protectAlerts.filter((a) => !a.resolved);
-  const flaggedAmount = activeProtectAlerts.reduce(
-    (sum, a) => (a.category === 'Hidden Fee' || a.category === 'Duplicate Charge' ? sum + a.amount : sum),
-    0
-  );
-
   const cibilScore = state.bureauReports[state.selectedBureau].score;
-  const recentActivity = state.transactions.slice(0, 4);
 
-  const readinessTone =
+  // Strictly show the 3 most recent transactions on the Home Dashboard
+  const recentActivity = state.transactions.slice(0, 3);
+
+  // Surface at most 2 highest-priority alerts
+  const topAlerts: Array<{
+    id: string;
+    title: string;
+    subtitle: string;
+    tone: 'danger' | 'warn';
+    icon: React.ComponentType<{ className?: string }>;
+    onClick: () => void;
+  }> = [];
+
+  if (urgentCard && (urgentCard.dueStatus === 'OVERDUE' || urgentCard.dueStatus === 'DUE_TODAY')) {
+    topAlerts.push({
+      id: `due-${urgentCard.id}`,
+      title: `${urgentCard.bankName} bill ${urgentCard.dueStatus === 'OVERDUE' ? 'overdue' : 'due today'}`,
+      subtitle: `${formatINR(urgentCard.currentDue)} outstanding`,
+      tone: 'danger',
+      icon: AlertTriangle,
+      onClick: () =>
+        openRoute({ view: 'bill-pay', preselectedCategory: 'Credit Card', preselectedCardId: urgentCard.id }, 'cards'),
+    });
+  }
+  if (activeProtectAlerts.length > 0 && topAlerts.length < 2) {
+    const first = activeProtectAlerts[0];
+    topAlerts.push({
+      id: `shield-${first.id}`,
+      title: first.title,
+      subtitle: `${formatINR(first.amount)} · ${first.cardLabel}`,
+      tone: first.severity === 'crimson' ? 'danger' : 'warn',
+      icon: ShieldAlert,
+      onClick: () => openRoute({ view: 'protect' }),
+    });
+  }
+  if (state.subscriptionWatchdog.priceHikeCount > 0 && topAlerts.length < 2) {
+    const hikeSub = state.subscriptionWatchdog.subscriptions.find((s) => s.status === 'PRICE_HIKE');
+    if (hikeSub) {
+      topAlerts.push({
+        id: `hike-${hikeSub.id}`,
+        title: `${hikeSub.merchant} price increased`,
+        subtitle: `${formatINR(hikeSub.previousAmount)} → ${formatINR(hikeSub.currentAmount)}`,
+        tone: 'warn',
+        icon: TrendingUp,
+        onClick: () => openRoute({ view: 'notifications' }),
+      });
+    }
+  }
+
+  const readinessMeta =
     readiness.status === 'COVERED'
-      ? {
-          border: 'border-[#00E54F]/45',
-          badgeText: 'text-[#00E54F]',
-          barClass: 'bg-gradient-to-r from-[#A3FF00] to-[#00E54F]',
-          label: t(lang, 'coveredTag'),
-          icon: CheckCircle2,
-        }
+      ? { label: t(lang, 'coveredTag'), color: 'text-[var(--rupyo-accent)]', icon: CheckCircle2 }
       : readiness.status === 'TIGHT'
-      ? {
-          border: 'border-[#FFB800]/50',
-          badgeText: 'text-[#FFB800]',
-          barClass: 'bg-[#FFB800]',
-          label: t(lang, 'tightTag'),
-          icon: Clock,
-        }
-      : {
-          border: 'border-[#FF3B30]/55',
-          badgeText: 'text-[#FF3B30]',
-          barClass: 'bg-[#FF3B30]',
-          label: t(lang, 'shortfallTag'),
-          icon: AlertTriangle,
-        };
+      ? { label: t(lang, 'tightTag'), color: 'text-[var(--rupyo-amber)]', icon: Clock }
+      : { label: t(lang, 'shortfallTag'), color: 'text-[var(--rupyo-crimson)]', icon: AlertTriangle };
 
-  const ReadinessIcon = readinessTone.icon;
+  const ReadinessIcon = readinessMeta.icon;
 
   const quickActions = [
-    { label: 'Scan QR', icon: QrCode, onClick: () => setActiveTab('pay') },
-    { label: 'Send', icon: Send, onClick: () => setActiveTab('pay') },
-    { label: 'Cards', icon: CreditCard, onClick: () => setActiveTab('cards') },
-    { label: 'Score', icon: Gauge, onClick: () => openRoute({ view: 'score' }) },
+    { label: 'Scan & Pay', icon: QrCode, onClick: () => setActiveTab('pay') },
+    { label: 'Cards & Bills', icon: CreditCard, onClick: () => setActiveTab('cards') },
+    { label: 'Credit Score', icon: Gauge, onClick: () => openRoute({ view: 'score' }) },
     { label: 'Rewards', icon: Award, onClick: () => setActiveTab('rewards') },
   ];
 
-  const getTxnAmountColor = (txn: Transaction) => {
-    if (txn.status === 'Pending') return 'text-[#FFB800]';
-    if (txn.direction === 'credit') return 'text-[#00E54F]';
-    return 'text-[#FF3B30]';
-  };
-
   return (
-    <div className="px-4 pt-4 pb-32 space-y-5">
-      {/* Top Bar */}
-      <header className="flex items-center justify-between gap-2">
+    <div className="px-4 pt-5 pb-24 space-y-6">
+      {/* Section 1: Compact Header */}
+      <header className="flex items-center justify-between gap-3">
         <button
           type="button"
           onClick={() => setActiveTab('profile')}
-          className="flex items-center gap-3 min-h-[48px] text-left rounded-xl focus-visible:outline-2 focus-visible:outline-[var(--rupyo-accent)]"
+          className="flex items-center gap-3 min-h-[44px] text-left rounded-xl focus-visible:outline-2 focus-visible:outline-[var(--rupyo-accent)]"
         >
-          <img
-            src={RUPYO_APP_ICON_URL}
-            alt="RUPYO"
-            className="w-11 h-11 rounded-xl object-cover border border-[var(--rupyo-border)] bg-[#0A0A0A]"
-          />
+          {state.userProfile.avatarUrl ? (
+            <img
+              src={state.userProfile.avatarUrl}
+              alt={firstName}
+              className="w-10 h-10 rounded-full object-cover border border-[var(--rupyo-border)]"
+            />
+          ) : (
+            <img
+              src={RUPYO_APP_ICON_URL}
+              alt="RUPYO"
+              className="w-10 h-10 rounded-[12px] object-cover border border-[var(--rupyo-border)] bg-[#0A0A0A]"
+            />
+          )}
           <div>
             <p className="text-xs text-[var(--rupyo-muted)]">{t(lang, 'welcomeBack')}</p>
-            <h1 className="text-base font-bold text-[var(--rupyo-text)] leading-tight">{firstName}</h1>
+            <h1 className="text-base font-semibold text-[var(--rupyo-text)] leading-tight">{firstName}</h1>
           </div>
         </button>
 
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            aria-label="Toggle English or Hindi"
-            onClick={() => void setLanguage(lang === 'en' ? 'hi' : 'en')}
-            className="min-h-[40px] px-2.5 rounded-xl bg-[var(--rupyo-surface)] border border-[var(--rupyo-border)] text-xs font-semibold text-[var(--rupyo-accent)] flex items-center gap-1"
-          >
-            <Languages className="w-3.5 h-3.5" />
-            <span>{lang === 'en' ? 'EN' : 'हिं'}</span>
-          </button>
-
-          <button
-            type="button"
-            aria-label="Open notifications"
-            onClick={() => openRoute({ view: 'notifications' })}
-            className="relative min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-[var(--rupyo-text)] hover:bg-[var(--rupyo-surface-hover)] transition-colors"
-          >
-            <Bell className="w-5 h-5" />
-            {unreadNotifs > 0 && (
-              <span className="absolute top-2 right-2 min-w-[16px] h-4 px-1 rounded-full bg-[#FF3B30] text-[10px] font-bold text-white flex items-center justify-center font-mono-tabular">
-                {unreadNotifs}
-              </span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            aria-label="Open profile and settings"
-            onClick={() => setActiveTab('profile')}
-            className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-[var(--rupyo-muted)] hover:text-[var(--rupyo-text)] hover:bg-[var(--rupyo-surface-hover)] transition-colors"
-          >
-            <Settings className="w-5 h-5" />
-          </button>
-        </div>
+        <button
+          type="button"
+          aria-label="Open notifications"
+          onClick={() => openRoute({ view: 'notifications' })}
+          className="relative min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-[var(--rupyo-text)] hover:bg-[var(--rupyo-surface-hover)] transition-colors"
+        >
+          <Bell className="w-5 h-5" />
+          {unreadNotifs > 0 && (
+            <span className="absolute top-2 right-2 min-w-[16px] h-4 px-1 rounded-full bg-[var(--rupyo-crimson)] text-[10px] font-semibold text-white flex items-center justify-center tabular-nums">
+              {unreadNotifs}
+            </span>
+          )}
+        </button>
       </header>
 
-      {/* FEATURE 1: "Can I Cover My Dues?" Financial Readiness Card */}
-      <NeoCard
-        onClick={() => setReadinessOpen(true)}
-        className={`p-4 space-y-3 ${readinessTone.border}`}
-      >
-        <div className="flex items-start justify-between gap-3">
-          <div className="flex items-start gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-xl neo-inset flex items-center justify-center shrink-0">
-              <ReadinessIcon className={`w-5 h-5 ${readinessTone.badgeText}`} />
-            </div>
-            <div>
-              <p className="text-xs font-semibold text-[var(--rupyo-text)]">{t(lang, 'canCoverDues')}</p>
-              <p className={`text-xs font-semibold mt-0.5 ${readinessTone.badgeText}`}>
-                {readinessTone.label} ·{' '}
-                {readiness.surplusOrShortfall >= 0
-                  ? `+${formatINR(readiness.surplusOrShortfall)} ${t(lang, 'bufferLabel')}`
-                  : `-${formatINR(Math.abs(readiness.surplusOrShortfall))} ${t(lang, 'shortfallLabel')}`}
-              </p>
-            </div>
-          </div>
-          <span className="text-xs font-medium text-[var(--rupyo-accent)] shrink-0">
-            {t(lang, 'viewBreakdown')} →
-          </span>
-        </div>
-
-        <div className="grid grid-cols-2 gap-2.5">
-          <div className="p-3 rounded-xl neo-inset">
-            <p className="text-[11px] text-[var(--rupyo-muted)]">{t(lang, 'availableFunds')}</p>
-            <p className="text-base font-bold font-mono-tabular text-[#00E54F] mt-0.5">
-              {formatINR(readiness.totalAvailableFunds)}
-            </p>
-          </div>
-          <div className="p-3 rounded-xl neo-inset">
-            <p className="text-[11px] text-[var(--rupyo-muted)]">{t(lang, 'totalUnpaidDues')}</p>
-            <p className="text-base font-bold font-mono-tabular text-[#FF3B30] mt-0.5">
-              {formatINR(readiness.totalDueObligations)}
-            </p>
-          </div>
-        </div>
-
-        <p className="text-xs text-[var(--rupyo-text-secondary)] leading-relaxed">
-          {lang === 'hi' ? readiness.explanationHi : readiness.explanation}
-        </p>
-
-        {(lang === 'hi' ? readiness.warningsHi : readiness.warnings).length > 0 && (
-          <div className="pt-1 border-t border-[var(--rupyo-border)] space-y-1">
-            {(lang === 'hi' ? readiness.warningsHi : readiness.warnings).slice(0, 2).map((w) => (
-              <p key={w} className="text-[11px] text-[#FFB800] leading-snug">
-                • {w}
-              </p>
-            ))}
-          </div>
-        )}
-      </NeoCard>
-
-      {/* Primary Credit Card & Cashback Overview */}
+      {/* Section 2: Single Primary Financial Overview Card */}
       <NeoCard className="p-5 space-y-4">
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <p className="text-xs text-[var(--rupyo-muted)]">{t(lang, 'cardDues')}</p>
-            <p className="text-3xl font-bold font-mono-tabular text-[var(--rupyo-text)] mt-1 tracking-tight">
-              {formatINR(totalDues)}
-            </p>
-            <p className="text-xs text-[var(--rupyo-muted)] mt-1">
-              {urgentCard ? (
-                <>
-                  Earliest due ·{' '}
-                  <span
-                    className={`font-medium ${
-                      urgentCard.dueStatus === 'OVERDUE'
-                        ? 'text-[#FF3B30]'
-                        : urgentCard.urgentDaysLeft <= 1
-                        ? 'text-[#FFB800]'
-                        : 'text-[var(--rupyo-text)]'
-                    }`}
-                  >
-                    {urgentCard.bankName} ({lang === 'hi' ? urgentCard.dueLabelHi || urgentCard.dueLabel : urgentCard.dueLabel})
-                  </span>
-                </>
-              ) : (
-                <span className="text-[var(--rupyo-accent)]">All linked cards settled for this cycle</span>
-              )}
-            </p>
-          </div>
+        <div className="space-y-1">
+          <p className="text-xs text-[var(--rupyo-muted)]">Total Outstanding</p>
+          <p className="text-[30px] font-bold tabular-nums text-[var(--rupyo-text)] leading-tight tracking-tight">
+            {formatINR(totalDues)}
+          </p>
+          <p className="text-xs text-[var(--rupyo-muted)] pt-0.5">
+            {urgentCard ? (
+              <>
+                Next due: <span className="font-medium text-[var(--rupyo-text)]">{urgentCard.bankName}</span>
+                {' · '}
+                <span
+                  className={
+                    urgentCard.dueStatus === 'OVERDUE'
+                      ? 'text-[var(--rupyo-crimson)] font-medium'
+                      : urgentCard.dueStatus === 'DUE_TODAY'
+                      ? 'text-[var(--rupyo-amber)] font-medium'
+                      : 'text-[var(--rupyo-text-secondary)]'
+                  }
+                >
+                  {lang === 'hi' ? urgentCard.dueLabelHi || urgentCard.dueLabel : urgentCard.dueLabel}
+                </span>
+              </>
+            ) : (
+              <span className="text-[var(--rupyo-accent)] font-medium">All cards paid for this cycle</span>
+            )}
+          </p>
+        </div>
 
+        {/* Quiet Secondary Metrics Row */}
+        <div className="flex items-center justify-between pt-3 border-t border-[var(--rupyo-border)] text-xs">
           <button
             type="button"
             onClick={() => openRoute({ view: 'score' })}
-            className="px-3 py-2 rounded-xl neo-inset text-right min-h-[48px] hover:border-[var(--rupyo-accent)] transition-colors"
+            className="text-left hover:opacity-80 transition-opacity"
           >
-            <p className="text-[11px] text-[var(--rupyo-muted)]">{state.selectedBureau}</p>
-            <p className="text-base font-bold font-mono-tabular text-[var(--rupyo-accent)]">{cibilScore}</p>
-            <p className="text-[11px] text-[var(--rupyo-text)] inline-flex items-center gap-0.5">
-              <span>{cibilScore < 750 ? 'Builder' : 'Report'}</span>
-              <ArrowUpRight className="w-3 h-3" />
-            </p>
+            <span className="text-[var(--rupyo-muted)]">{state.selectedBureau} Demo Score </span>
+            <span className="font-semibold tabular-nums text-[var(--rupyo-text)]">{cibilScore}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setCashbackSheetOpen(true)}
+            className="text-right hover:opacity-80 transition-opacity"
+          >
+            <span className="text-[var(--rupyo-muted)]">Cashback </span>
+            <span className="font-semibold tabular-nums text-[var(--rupyo-accent)]">
+              {formatINR(state.cashbackBalance)}
+            </span>
           </button>
         </div>
 
-        {/* Utilization Progress */}
-        <div className="space-y-1.5">
-          <div className="flex items-center justify-between text-xs">
-            <span className="text-[var(--rupyo-muted)]">Credit Limit Utilization</span>
-            <span className="font-mono-tabular text-[var(--rupyo-text)] font-medium">
-              {overallUtil}% of {formatINR(totalLimit)}
-            </span>
-          </div>
-          <div className="h-2 w-full rounded-full bg-[var(--rupyo-inset)] overflow-hidden border border-[var(--rupyo-border)]">
-            <div
-              className={`h-full rounded-full transition-all duration-300 ${
-                overallUtil > 30 ? 'bg-[#FFB800]' : 'bg-gradient-to-r from-[#A3FF00] to-[#00E54F]'
-              }`}
-              style={{ width: `${Math.max(4, overallUtil)}%` }}
-            />
-          </div>
-        </div>
-
-        {/* Cashback Wallet & Optimiser trigger */}
+        {/* Compact Dues Readiness Link */}
         <button
           type="button"
-          onClick={() => setCashbackSheetOpen(true)}
-          className="w-full pt-2 flex items-center justify-between text-xs border-t border-[var(--rupyo-border)] min-h-[38px]"
+          onClick={() => setReadinessOpen(true)}
+          className="w-full flex items-center justify-between text-xs py-1 text-left"
         >
-          <span className="text-[var(--rupyo-muted)] flex items-center gap-1.5">
-            <Wallet className="w-3.5 h-3.5 text-[#00E54F]" />
-            <span>{t(lang, 'cashbackWallet')} &amp; Optimiser</span>
+          <span className={`flex items-center gap-1.5 font-medium ${readinessMeta.color}`}>
+            <ReadinessIcon className="w-3.5 h-3.5 shrink-0" />
+            <span>{readinessMeta.label}</span>
           </span>
-          <span className="font-mono-tabular font-semibold text-[#00E54F]">
-            +{formatINR(state.cashbackBalance)} · {state.rewardsBalance.toLocaleString('en-IN')} Coins →
+          <span className="text-[var(--rupyo-muted)] hover:text-[var(--rupyo-text)]">
+            {t(lang, 'viewBreakdown')}
           </span>
         </button>
 
-        {urgentCard && (
+        {/* Single Dominant CTA */}
+        {urgentCard ? (
           <button
             type="button"
             onClick={() =>
@@ -306,281 +247,204 @@ export const DashboardScreen: React.FC = () => {
                 'cards'
               )
             }
-            className="w-full min-h-[48px] rounded-xl neo-button-volt font-semibold text-sm flex items-center justify-center gap-2"
+            className="w-full btn-primary flex items-center justify-center"
           >
-            <span>Pay {urgentCard.bankName} ({formatINR(urgentCard.currentDue)})</span>
+            Pay {urgentCard.bankName} ({formatINR(urgentCard.currentDue)})
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setActiveTab('pay')}
+            className="w-full btn-primary flex items-center justify-center gap-2"
+          >
+            <QrCode className="w-4 h-4" />
+            <span>Scan &amp; Pay</span>
           </button>
         )}
       </NeoCard>
 
-      {/* Quick Actions Grid */}
-      <section aria-label="Quick Actions">
-        <div className="grid grid-cols-5 gap-2">
-          {quickActions.map((action) => {
-            const Icon = action.icon;
-            return (
-              <button
-                key={action.label}
-                type="button"
-                onClick={action.onClick}
-                className="min-h-[72px] rounded-2xl neo-card flex flex-col items-center justify-center gap-1.5 px-1 hover:border-[var(--rupyo-accent)] active:scale-[0.97] transition-all"
-              >
-                <Icon className="w-5 h-5 text-[var(--rupyo-text)]" />
-                <span className="text-[11px] font-medium text-[var(--rupyo-text-secondary)] whitespace-nowrap">
-                  {action.label}
-                </span>
-              </button>
-            );
-          })}
-        </div>
+      {/* Section 3: 4 Quick Actions */}
+      <section aria-label="Quick Actions" className="grid grid-cols-4 gap-2.5">
+        {quickActions.map((action) => {
+          const Icon = action.icon;
+          return (
+            <button
+              key={action.label}
+              type="button"
+              onClick={action.onClick}
+              className="min-h-[76px] rounded-[14px] neo-card flex flex-col items-center justify-center gap-2 px-1 hover:border-[var(--rupyo-border-strong)] active:scale-[0.98] transition-all"
+            >
+              <Icon className="w-5 h-5 text-[var(--rupyo-text)]" />
+              <span className="text-[11px] font-medium text-[var(--rupyo-text-secondary)] leading-tight text-center">
+                {action.label}
+              </span>
+            </button>
+          );
+        })}
       </section>
 
-      {/* Ryo AI Shield Banner */}
-      <NeoCard
-        onClick={() => openRoute({ view: 'protect' })}
-        className="p-4 flex items-center justify-between gap-3 border-[#FF3B30]/35"
-      >
-        <div className="flex items-start gap-3 min-w-0">
-          <div className="w-10 h-10 rounded-xl bg-[#FF3B30]/15 border border-[#FF3B30]/35 flex items-center justify-center shrink-0">
-            <ShieldAlert className="w-5 h-5 text-[var(--rupyo-crimson)]" />
-          </div>
-          <div className="min-w-0">
-            <p className="text-xs font-medium text-[var(--rupyo-crimson)]">{t(lang, 'shieldTitle')}</p>
-            <h2 className="text-sm font-semibold text-[var(--rupyo-text)] mt-0.5 truncate">
-              {activeProtectAlerts.length > 0
-                ? `${activeProtectAlerts.length} anomalies flagged (${formatINR(flaggedAmount)} disputable)`
-                : 'All card statements audited clean'}
-            </h2>
-            <p className="text-xs text-[var(--rupyo-muted)] mt-0.5 truncate">{t(lang, 'shieldSubtitle')}</p>
-          </div>
-        </div>
-        <ChevronRight className="w-5 h-5 text-[var(--rupyo-muted)] shrink-0" />
-      </NeoCard>
-
-      {/* Cashback Optimiser Preview Card */}
-      <NeoCard onClick={() => setCashbackSheetOpen(true)} className="p-4 space-y-2">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <BadgePercent className="w-4 h-4 text-[var(--rupyo-accent)]" />
-            <h2 className="text-sm font-semibold text-[var(--rupyo-text)]">{t(lang, 'cashbackOptimiser')}</h2>
-          </div>
-          <span className="text-xs font-mono-tabular text-[#00E54F]">
-            ₹{optimiser.remainingCap} / ₹{optimiser.monthlyCap} cap left
-          </span>
-        </div>
-        <p className="text-xs text-[var(--rupyo-muted)] leading-relaxed">
-          {lang === 'hi' ? optimiser.guardMessageHi : optimiser.guardMessage}
-        </p>
-      </NeoCard>
-
-      {/* Recent Transaction Activity with STRICT Red / Green / Yellow colour coding */}
-      <section className="space-y-3" aria-label="Recent Activity">
+      {/* Section 4: Important Alerts (Max 2 items) */}
+      <section className="space-y-2.5" aria-label="Important Alerts">
         <div className="flex items-center justify-between">
-          <div>
-            <h2 className="text-base font-semibold text-[var(--rupyo-text)]">{t(lang, 'recentActivity')}</h2>
-            <p className="text-xs text-[var(--rupyo-muted)]">Red: outgoing · Green: credited · Yellow: pending</p>
-          </div>
+          <h2 className="text-[15px] font-semibold text-[var(--rupyo-text)]">Alerts</h2>
           <button
             type="button"
-            onClick={openPayHistory}
-            className="min-h-[44px] px-2 text-xs font-semibold text-[var(--rupyo-accent)] hover:underline"
+            onClick={() => openRoute({ view: 'notifications' })}
+            className="text-xs font-medium text-[var(--rupyo-accent)] hover:underline min-h-[32px]"
           >
             {t(lang, 'viewAll')}
           </button>
         </div>
 
-        <div className="space-y-2">
-          {recentActivity.map((txn) => (
-            <button
-              key={txn.id}
-              type="button"
-              onClick={() => setSelectedTxn(txn)}
-              className="w-full p-3.5 rounded-2xl neo-card flex items-center justify-between gap-3 text-left hover:border-[var(--rupyo-accent)] transition-colors"
-            >
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="w-10 h-10 rounded-xl neo-inset flex items-center justify-center shrink-0">
-                  {txn.status === 'Pending' ? (
-                    <Clock className="w-4 h-4 text-[#FFB800]" />
-                  ) : txn.direction === 'credit' ? (
-                    <ArrowDownLeft className="w-4 h-4 text-[#00E54F]" />
-                  ) : (
-                    <ArrowUpRight className="w-4 h-4 text-[#FF3B30]" />
-                  )}
-                </div>
-                <div className="min-w-0">
-                  <p className="text-sm font-semibold text-[var(--rupyo-text)] truncate">{txn.title}</p>
-                  <p className="text-xs text-[var(--rupyo-muted)] truncate">
-                    {txn.kind} · {txn.timestamp}
-                  </p>
-                </div>
-              </div>
-
-              <div className="text-right shrink-0">
-                <p className={`text-sm font-bold font-mono-tabular ${getTxnAmountColor(txn)}`}>
-                  {txn.direction === 'credit' ? '+' : '-'}
-                  {txn.kind === 'Reward' && txn.direction === 'debit'
-                    ? `${txn.amount.toLocaleString('en-IN')} C`
-                    : formatINR(txn.amount)}
-                </p>
-                {txn.cashbackEarned ? (
-                  <p className="text-[11px] font-medium font-mono-tabular text-[#00E54F]">
-                    +{formatINR(txn.cashbackEarned)} Cashback
-                  </p>
-                ) : (
-                  <p
-                    className={`text-[11px] font-medium ${
-                      txn.status === 'Success'
-                        ? 'text-[var(--rupyo-muted)]'
-                        : txn.status === 'Pending'
-                        ? 'text-[#FFB800]'
-                        : 'text-[#FF3B30]'
-                    }`}
-                  >
-                    {txn.status}
-                  </p>
-                )}
-              </div>
-            </button>
-          ))}
-        </div>
+        {topAlerts.length === 0 ? (
+          <NeoCard
+            onClick={() => openRoute({ view: 'protect' })}
+            className="p-3.5 flex items-center justify-between gap-3"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <ShieldCheck className="w-4 h-4 text-[var(--rupyo-accent)] shrink-0" />
+              <p className="text-xs font-medium text-[var(--rupyo-text)] truncate">
+                All statements and payments look clear
+              </p>
+            </div>
+            <ChevronRight className="w-4 h-4 text-[var(--rupyo-muted)] shrink-0" />
+          </NeoCard>
+        ) : (
+          <div className="space-y-2">
+            {topAlerts.map((alert) => {
+              const Icon = alert.icon;
+              return (
+                <NeoCard
+                  key={alert.id}
+                  onClick={alert.onClick}
+                  className="p-3.5 flex items-center justify-between gap-3"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <Icon
+                      className={`w-4 h-4 shrink-0 ${
+                        alert.tone === 'danger' ? 'text-[var(--rupyo-crimson)]' : 'text-[var(--rupyo-amber)]'
+                      }`}
+                    />
+                    <div className="min-w-0">
+                      <p className="text-[13px] font-medium text-[var(--rupyo-text)] truncate">{alert.title}</p>
+                      <p className="text-xs text-[var(--rupyo-muted)] truncate">{alert.subtitle}</p>
+                    </div>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-[var(--rupyo-muted)] shrink-0" />
+                </NeoCard>
+              );
+            })}
+          </div>
+        )}
       </section>
 
-      {/* Member Privileges */}
-      <section className="space-y-3">
+      {/* Section 5: Recent Activity (Latest 3 Transactions Only) */}
+      <section className="space-y-2.5" aria-label="Recent Activity">
         <div className="flex items-center justify-between">
-          <div>
-            <h2 className="text-base font-semibold text-[var(--rupyo-text)]">Member Privileges</h2>
-            <p className="text-xs text-[var(--rupyo-muted)] font-mono-tabular">
-              {state.rewardsBalance.toLocaleString('en-IN')} Coins available
-            </p>
-          </div>
+          <h2 className="text-[15px] font-semibold text-[var(--rupyo-text)]">{t(lang, 'recentActivity')}</h2>
           <button
             type="button"
-            onClick={() => setActiveTab('rewards')}
-            className="min-h-[44px] px-2 text-xs font-semibold text-[var(--rupyo-accent)] hover:underline"
+            onClick={openPayHistory}
+            className="text-xs font-medium text-[var(--rupyo-accent)] hover:underline min-h-[32px]"
           >
-            Explore All
+            {t(lang, 'viewAll')}
           </button>
         </div>
 
-        <div className="flex gap-3 overflow-x-auto no-scrollbar pb-1">
-          {state.vouchers.slice(0, 4).map((voucher) => (
-            <button
-              key={voucher.id}
-              type="button"
-              onClick={() => setActiveTab('rewards')}
-              className="w-[210px] shrink-0 rounded-2xl neo-card p-4 text-left space-y-2.5 hover:border-[var(--rupyo-accent)] transition-colors"
-            >
-              <div className="flex items-center justify-between text-xs text-[var(--rupyo-muted)]">
-                <span>{voucher.category}</span>
-                <span className="font-mono-tabular text-[var(--rupyo-accent)]">
-                  {voucher.coinCost.toLocaleString('en-IN')} Coins
-                </span>
-              </div>
-              <div>
-                <p className="text-sm font-bold text-[var(--rupyo-text)] truncate">{voucher.brand}</p>
-                <p className="text-xs text-[var(--rupyo-text-secondary)] mt-0.5 truncate">{voucher.title}</p>
-              </div>
-              <p className="text-xs font-semibold text-[var(--rupyo-amber)] pt-1">{voucher.valueLabel}</p>
-            </button>
-          ))}
-        </div>
+        {recentActivity.length === 0 ? (
+          <NeoCard className="p-5 text-center">
+            <p className="text-xs text-[var(--rupyo-muted)]">No recent transactions yet.</p>
+          </NeoCard>
+        ) : (
+          <NeoCard className="divide-y divide-[var(--rupyo-border)] overflow-hidden">
+            {recentActivity.map((txn) => (
+              <button
+                key={txn.id}
+                type="button"
+                onClick={() => setSelectedTxn(txn)}
+                className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-[var(--rupyo-surface-hover)] transition-colors"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-9 h-9 rounded-[10px] neo-inset flex items-center justify-center shrink-0">
+                    <TxnCategoryIcon kind={txn.kind} />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-[13px] font-medium text-[var(--rupyo-text)] truncate">{txn.title}</p>
+                    <p className="text-[11px] text-[var(--rupyo-muted)] truncate">
+                      {txn.kind} · {txn.timestamp}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="text-right shrink-0">
+                  <p className={`text-[13px] font-semibold tabular-nums ${getTxnAmountColorClass(txn)}`}>
+                    {formatTxnAmountDisplay(txn, 'C')}
+                  </p>
+                  {shouldShowTxnRowStatus(txn) && (
+                    <p className={`text-[11px] ${getTxnStatusTextClass(txn)}`}>
+                      {txn.status}
+                    </p>
+                  )}
+                </div>
+              </button>
+            ))}
+          </NeoCard>
+        )}
       </section>
 
-      {/* Breakdown Sheet: Can I Cover My Dues? */}
+      {/* Dues Readiness Breakdown Sheet */}
       <BottomSheet
         open={readinessOpen}
         onClose={() => setReadinessOpen(false)}
         title={t(lang, 'canCoverDues')}
-        subtitle={`${readiness.obligations.length} active unpaid obligations`}
+        subtitle={`${readiness.obligations.length} unpaid obligations`}
       >
         <div className="space-y-4">
-          <div className="p-4 rounded-2xl neo-inset space-y-2 text-xs">
+          <div className="p-4 rounded-[12px] neo-inset space-y-2 text-xs">
             <div className="flex justify-between">
-              <span className="text-[var(--rupyo-muted)]">Savings Ledger Balances</span>
-              <span className="font-mono-tabular text-[var(--rupyo-text)]">
-                {formatINR(readiness.totalLedgerBalance)}
-              </span>
+              <span className="text-[var(--rupyo-muted)]">Savings Balances</span>
+              <span className="tabular-nums text-[var(--rupyo-text)]">{formatINR(readiness.totalLedgerBalance)}</span>
             </div>
             <div className="flex justify-between">
-              <span className="text-[var(--rupyo-muted)]">Pending Payment Debits</span>
-              <span className="font-mono-tabular text-[#FFB800]">
-                -{formatINR(readiness.totalPendingDebits)}
-              </span>
+              <span className="text-[var(--rupyo-muted)]">Pending Debits</span>
+              <span className="tabular-nums text-[var(--rupyo-amber)]">-{formatINR(readiness.totalPendingDebits)}</span>
             </div>
             <div className="flex justify-between">
-              <span className="text-[var(--rupyo-muted)]">Applicable Bank Holds</span>
-              <span className="font-mono-tabular text-[#FFB800]">
-                -{formatINR(readiness.totalApplicableHolds)}
-              </span>
+              <span className="text-[var(--rupyo-muted)]">Bank Holds</span>
+              <span className="tabular-nums text-[var(--rupyo-amber)]">-{formatINR(readiness.totalApplicableHolds)}</span>
             </div>
             <div className="flex justify-between pt-2 border-t border-[var(--rupyo-border)] font-semibold">
               <span className="text-[var(--rupyo-text)]">{t(lang, 'availableFunds')}</span>
-              <span className="font-mono-tabular text-[#00E54F]">
-                {formatINR(readiness.totalAvailableFunds)}
-              </span>
+              <span className="tabular-nums text-[var(--rupyo-accent)]">{formatINR(readiness.totalAvailableFunds)}</span>
             </div>
           </div>
 
-          <div className="p-4 rounded-2xl neo-inset space-y-2 text-xs">
+          <div className="p-4 rounded-[12px] neo-inset space-y-2 text-xs">
             <div className="flex justify-between">
               <span className="text-[var(--rupyo-muted)]">Credit Card Dues</span>
-              <span className="font-mono-tabular text-[#FF3B30]">{formatINR(readiness.cardsDueTotal)}</span>
+              <span className="tabular-nums text-[var(--rupyo-text)]">{formatINR(readiness.cardsDueTotal)}</span>
             </div>
             <div className="flex justify-between">
-              <span className="text-[var(--rupyo-muted)]">Loan EMIs Unpaid</span>
-              <span className="font-mono-tabular text-[#FF3B30]">{formatINR(readiness.loansDueTotal)}</span>
+              <span className="text-[var(--rupyo-muted)]">Loan EMIs</span>
+              <span className="tabular-nums text-[var(--rupyo-text)]">{formatINR(readiness.loansDueTotal)}</span>
             </div>
             <div className="flex justify-between">
-              <span className="text-[var(--rupyo-muted)]">Utility &amp; BBPS Unpaid</span>
-              <span className="font-mono-tabular text-[#FF3B30]">{formatINR(readiness.utilitiesDueTotal)}</span>
+              <span className="text-[var(--rupyo-muted)]">Utility Bills</span>
+              <span className="tabular-nums text-[var(--rupyo-text)]">{formatINR(readiness.utilitiesDueTotal)}</span>
             </div>
             <div className="flex justify-between pt-2 border-t border-[var(--rupyo-border)] font-semibold">
               <span className="text-[var(--rupyo-text)]">{t(lang, 'totalUnpaidDues')}</span>
-              <span className="font-mono-tabular text-[#FF3B30]">
-                {formatINR(readiness.totalDueObligations)}
-              </span>
+              <span className="tabular-nums text-[var(--rupyo-crimson)]">{formatINR(readiness.totalDueObligations)}</span>
             </div>
           </div>
 
-          <div className="space-y-2">
-            <p className="text-xs font-semibold text-[var(--rupyo-text)]">Upcoming Unpaid Items</p>
-            {readiness.obligations.length === 0 ? (
-              <p className="text-xs text-[var(--rupyo-accent)]">All tracked dues are fully paid.</p>
-            ) : (
-              readiness.obligations.map((ob) => (
-                <div
-                  key={ob.id}
-                  className="p-3 rounded-xl neo-card flex items-center justify-between gap-2 text-xs"
-                >
-                  <div className="min-w-0">
-                    <p className="font-semibold text-[var(--rupyo-text)] truncate">{ob.title}</p>
-                    <p className="text-[var(--rupyo-muted)] truncate">
-                      {ob.kind} ·{' '}
-                      <span
-                        className={
-                          ob.dueStatus.isOverdue
-                            ? 'text-[#FF3B30] font-semibold'
-                            : ob.dueStatus.urgentDaysLeft <= 1
-                            ? 'text-[#FFB800] font-semibold'
-                            : ''
-                        }
-                      >
-                        {lang === 'hi' ? ob.dueStatus.labelHi : ob.dueStatus.label}
-                      </span>
-                    </p>
-                  </div>
-                  <span className="font-mono-tabular font-bold text-[#FF3B30] shrink-0">
-                    {formatINR(ob.amount)}
-                  </span>
-                </div>
-              ))
-            )}
-          </div>
+          <p className="text-xs text-[var(--rupyo-muted)] leading-relaxed">
+            {lang === 'hi' ? readiness.explanationHi : readiness.explanation}
+          </p>
         </div>
       </BottomSheet>
 
-      {/* Cashback Wallet & Optimiser Sheet */}
+      {/* Cashback Wallet Sheet */}
       <BottomSheet
         open={cashbackSheetOpen}
         onClose={() => setCashbackSheetOpen(false)}
@@ -588,10 +452,10 @@ export const DashboardScreen: React.FC = () => {
         subtitle={`₹${optimiser.usedThisMonth} / ₹${optimiser.monthlyCap} earned this month`}
       >
         <div className="space-y-4">
-          <div className="p-4 rounded-2xl neo-inset flex items-center justify-between gap-3">
+          <div className="p-4 rounded-[12px] neo-inset flex items-center justify-between gap-3">
             <div>
-              <p className="text-xs text-[var(--rupyo-muted)]">Available Cashback Balance</p>
-              <p className="text-2xl font-bold font-mono-tabular text-[#00E54F] mt-0.5">
+              <p className="text-xs text-[var(--rupyo-muted)]">Available Balance</p>
+              <p className="text-2xl font-bold tabular-nums text-[var(--rupyo-accent)] mt-0.5">
                 {formatINR(state.cashbackBalance)}
               </p>
             </div>
@@ -608,52 +472,18 @@ export const DashboardScreen: React.FC = () => {
                   setBusyAction(false);
                 }
               }}
-              className="min-h-[44px] px-4 rounded-xl neo-button-volt text-xs font-semibold disabled:opacity-45"
+              className="btn-primary px-4 disabled:opacity-45"
             >
               {t(lang, 'withdrawToBank')}
             </button>
           </div>
-
-          <div className="p-3.5 rounded-2xl neo-card space-y-1.5 text-xs">
-            <p className="font-semibold text-[var(--rupyo-text)]">{t(lang, 'cashbackOptimiser')}</p>
-            <p className="text-[var(--rupyo-muted)] leading-relaxed">
-              {lang === 'hi' ? optimiser.guardMessageHi : optimiser.guardMessage}
-            </p>
-          </div>
-
-          <div className="space-y-2">
-            {optimiser.opportunities.map((opp) => (
-              <div key={opp.campaignId} className="p-3.5 rounded-xl neo-inset space-y-1 text-xs">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-semibold text-[var(--rupyo-text)]">{opp.merchantName}</span>
-                  <span className="font-mono-tabular font-bold text-[#00E54F]">
-                    Up to ₹{opp.estimatedReward}
-                  </span>
-                </div>
-                <p className="text-[var(--rupyo-muted)] leading-relaxed">
-                  {lang === 'hi' ? opp.suggestionHi : opp.suggestion}
-                </p>
-              </div>
-            ))}
-          </div>
-
-          {state.cashbackLedger.length > 0 && (
-            <div className="space-y-2 pt-2 border-t border-[var(--rupyo-border)]">
-              <p className="text-xs font-semibold text-[var(--rupyo-text)]">Recent Cashback Credits</p>
-              {state.cashbackLedger.slice(0, 4).map((entry) => (
-                <div key={entry.id} className="flex items-center justify-between text-xs">
-                  <span className="text-[var(--rupyo-muted)]">
-                    Expires {entry.expiresAt} · {entry.monthKey}
-                  </span>
-                  <span className="font-mono-tabular font-semibold text-[#00E54F]">+{formatINR(entry.amount)}</span>
-                </div>
-              ))}
-            </div>
-          )}
+          <p className="text-xs text-[var(--rupyo-muted)] leading-relaxed">
+            {lang === 'hi' ? optimiser.guardMessageHi : optimiser.guardMessage}
+          </p>
         </div>
       </BottomSheet>
 
-      {/* Transaction Receipt Sheet (Bilingual explanation + Pending Reconciliation) */}
+      {/* Transaction Receipt Sheet */}
       <BottomSheet
         open={!!selectedTxn}
         onClose={() => setSelectedTxn(null)}
@@ -662,48 +492,41 @@ export const DashboardScreen: React.FC = () => {
       >
         {selectedTxn && (
           <div className="space-y-4">
-            <div className="p-4 rounded-2xl neo-inset text-center">
-              <p className="text-xs text-[var(--rupyo-muted)]">
-                {selectedTxn.kind} · {selectedTxn.status}
+            <div className="p-4 rounded-[12px] neo-inset text-center space-y-1">
+              <p className={`text-xs font-medium ${getTxnReceiptHeaderClass(selectedTxn)}`}>
+                {selectedTxn.kind} · {selectedTxn.status === 'Success' ? 'Successful' : selectedTxn.status}
               </p>
-              <p className={`text-2xl font-bold font-mono-tabular mt-1 ${getTxnAmountColor(selectedTxn)}`}>
-                {selectedTxn.direction === 'credit' ? '+' : '-'}
-                {selectedTxn.kind === 'Reward' && selectedTxn.direction === 'debit'
-                  ? `${selectedTxn.amount.toLocaleString('en-IN')} Coins`
-                  : formatINR(selectedTxn.amount)}
+              <p className={`text-2xl font-bold tabular-nums ${getTxnAmountColorClass(selectedTxn)}`}>
+                {formatTxnAmountDisplay(selectedTxn, 'Coins')}
               </p>
-              <p className="text-xs text-[var(--rupyo-muted)] mt-1.5">
-                {selectedTxn.status === 'Pending'
-                  ? t(lang, 'txnExplanationPending')
-                  : selectedTxn.direction === 'credit'
-                  ? t(lang, 'txnExplanationCredit')
-                  : t(lang, 'txnExplanationDebit')}
+              <p className="text-xs text-[var(--rupyo-muted)] leading-relaxed pt-0.5">
+                {selectedTxn.statusReason ||
+                  selectedTxn.failureReason ||
+                  (selectedTxn.status === 'Pending'
+                    ? t(lang, 'txnExplanationPending')
+                    : selectedTxn.direction === 'credit'
+                    ? t(lang, 'txnExplanationCredit')
+                    : t(lang, 'txnExplanationDebit'))}
               </p>
             </div>
 
-            {selectedTxn.failureReason && (
-              <div className="p-3 rounded-xl bg-[#FF3B30]/10 border border-[#FF3B30]/35 text-xs text-[#FF3B30]">
-                {selectedTxn.failureReason}
-              </div>
-            )}
-
-            <div className="space-y-2 text-xs">
-              <div className="flex justify-between py-1.5 border-b border-[var(--rupyo-border)]">
+            <div className="divide-y divide-[var(--rupyo-border)] text-xs">
+              <div className="flex justify-between py-2.5">
                 <span className="text-[var(--rupyo-muted)]">Reference ID</span>
-                <span className="font-mono-tabular text-[var(--rupyo-text)]">{selectedTxn.referenceId}</span>
+                <span className="tabular-nums text-[var(--rupyo-text)]">{selectedTxn.referenceId}</span>
               </div>
-              <div className="flex justify-between py-1.5 border-b border-[var(--rupyo-border)]">
-                <span className="text-[var(--rupyo-muted)]">Payment Source</span>
+              <div className="flex justify-between py-2.5">
+                <span className="text-[var(--rupyo-muted)]">Source</span>
                 <span className="text-[var(--rupyo-text)]">{selectedTxn.paymentSource}</span>
               </div>
-              <div className="flex justify-between py-1.5 border-b border-[var(--rupyo-border)]">
-                <span className="text-[var(--rupyo-muted)]">Timestamp</span>
+              <div className="flex justify-between py-2.5">
+                <span className="text-[var(--rupyo-muted)]">Time</span>
                 <span className="text-[var(--rupyo-text)]">{selectedTxn.timestamp}</span>
               </div>
               {selectedTxn.cashbackEarned ? (
-                <div className="flex justify-between py-1.5">
-                  <span className="text-[#00E54F]">Instant Cashback</span>
-                  <span className="font-mono-tabular font-semibold text-[#00E54F]">
+                <div className="flex justify-between py-2.5">
+                  <span className="text-[var(--rupyo-accent)]">Cashback</span>
+                  <span className="tabular-nums font-semibold text-[var(--rupyo-accent)]">
                     +{formatINR(selectedTxn.cashbackEarned)}
                   </span>
                 </div>
@@ -711,32 +534,41 @@ export const DashboardScreen: React.FC = () => {
             </div>
 
             {selectedTxn.status === 'Pending' && (
-              <div className="grid grid-cols-2 gap-2 pt-2">
+              <div className="p-3 rounded-[12px] bg-[var(--rupyo-amber-bg)] border border-[var(--rupyo-amber)]/30 flex items-center justify-between gap-3">
+                <p className="text-xs font-medium text-[var(--rupyo-amber)]">Settlement in progress</p>
                 <button
                   type="button"
                   disabled={busyAction}
                   onClick={async () => {
                     setBusyAction(true);
-                    await reconcilePendingTransaction(selectedTxn.id, 'Success');
-                    setBusyAction(false);
-                    setSelectedTxn(null);
+                    try {
+                      const checked = await checkPendingTransactionStatus(selectedTxn.id);
+                      if (checked.status !== 'Pending') {
+                        setSelectedTxn((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                status: checked.status,
+                                statusReason: checked.reason,
+                                failureReason: checked.reason,
+                              }
+                            : null
+                        );
+                      } else {
+                        showToast(
+                          checked.retryAfterSeconds
+                            ? `Still pending — check again in ${checked.retryAfterSeconds}s`
+                            : 'Still awaiting confirmation',
+                          'amber'
+                        );
+                      }
+                    } finally {
+                      setBusyAction(false);
+                    }
                   }}
-                  className="min-h-[44px] rounded-xl bg-[#00E54F] text-[#061A0C] text-xs font-semibold"
+                  className="min-h-[36px] px-3 rounded-lg bg-[var(--rupyo-surface)] border border-[var(--rupyo-amber)]/40 text-xs font-semibold text-[var(--rupyo-amber)] disabled:opacity-50"
                 >
-                  {t(lang, 'reconcileSuccess')}
-                </button>
-                <button
-                  type="button"
-                  disabled={busyAction}
-                  onClick={async () => {
-                    setBusyAction(true);
-                    await reconcilePendingTransaction(selectedTxn.id, 'Failed');
-                    setBusyAction(false);
-                    setSelectedTxn(null);
-                  }}
-                  className="min-h-[44px] rounded-xl bg-[var(--rupyo-inset)] border border-[var(--rupyo-border)] text-xs font-medium text-[var(--rupyo-text)]"
-                >
-                  {t(lang, 'reconcileRelease')}
+                  {busyAction ? 'Checking...' : 'Check Status'}
                 </button>
               </div>
             )}

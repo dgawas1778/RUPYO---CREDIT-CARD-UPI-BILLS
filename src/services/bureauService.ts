@@ -1,3 +1,8 @@
+import {
+  DEMO_WAITLIST_SCORE,
+  deriveDemoEligibleScore,
+  deriveInternalMemberId,
+} from '../../shared/demoScore';
 import { BureauName, BureauReport } from '../types';
 
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -15,28 +20,31 @@ export const bureauService = {
     return /^[A-Z]{5}[0-9]{4}[A-Z]{1}$/.test(pan.trim().toUpperCase());
   },
 
-  async performSoftInquiry(pan: string, forceLowScore = false): Promise<BureauInquiryResult> {
+  async performSoftInquiry(pan: string, forceLowScore = false, mobile = ''): Promise<BureauInquiryResult> {
     await delay(1100);
     const normalizedPan = pan.trim().toUpperCase();
-    // Specific test PANs or explicit demo toggle trigger <750 waitlist path
+    // Specific test PAN or explicit demo toggle triggers <750 Credit Builder educational path
     const isWaitlistPan = forceLowScore || normalizedPan === 'WAITL0712X' || normalizedPan.endsWith('0X');
 
     if (isWaitlistPan) {
       return {
         approved: false,
-        score: 712,
+        score: DEMO_WAITLIST_SCORE,
         bureau: 'CIBIL',
         pan: normalizedPan,
-        reason: 'Your simulated CIBIL score of 712 is below the 750+ RUPYO member threshold.',
+        reason: `Simulated educational demo score of ${DEMO_WAITLIST_SCORE} is below the 750+ threshold (not bureau-verified).`,
       };
     }
 
+    const demoUserId = deriveInternalMemberId(mobile);
+    const demoScore = deriveDemoEligibleScore(demoUserId);
+
     return {
       approved: true,
-      score: 785,
+      score: demoScore,
       bureau: 'CIBIL',
       pan: normalizedPan,
-      reason: 'Soft inquiry cleared with an Excellent credit profile (785/900).',
+      reason: `Simulated educational demo profile (${demoScore}/900) cleared the 750+ threshold (not bureau-verified).`,
     };
   },
 

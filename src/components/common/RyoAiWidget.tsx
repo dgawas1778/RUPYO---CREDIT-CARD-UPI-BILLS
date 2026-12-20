@@ -92,14 +92,14 @@ export const RyoAiWidget: React.FC = () => {
 
   return (
     <>
-      {/* Floating Ryo AI Button anchored cleanly on bottom-right above BottomNav */}
+      {/* Compact unobtrusive Ryo AI launcher */}
       <button
         type="button"
         onClick={() => setOpen(true)}
         aria-label="Open Ryo AI financial assistant"
-        className="absolute bottom-24 right-4 z-30 min-h-[48px] px-4 rounded-2xl neo-button-volt font-semibold text-xs flex items-center gap-2 shadow-[0_12px_30px_rgba(0,229,79,0.35)] active:scale-95 transition-transform"
+        className="absolute bottom-[78px] right-4 z-30 min-h-[40px] px-3.5 rounded-full bg-[var(--rupyo-surface)] border border-[var(--rupyo-border-strong)] text-[var(--rupyo-text)] font-medium text-xs flex items-center gap-1.5 shadow-lg hover:border-[var(--rupyo-accent)] active:scale-95 transition-all"
       >
-        <Sparkles className="w-4 h-4" />
+        <Sparkles className="w-3.5 h-3.5 text-[var(--rupyo-accent)]" />
         <span>Ryo AI</span>
       </button>
 

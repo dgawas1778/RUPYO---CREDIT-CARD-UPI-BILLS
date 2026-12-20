@@ -33,13 +33,13 @@ export const BottomNav: React.FC = () => {
               className="min-h-[48px] flex flex-col items-center justify-center gap-1 rounded-xl transition-colors focus-visible:outline-2 focus-visible:outline-[var(--rupyo-accent)]"
             >
               <Icon
-                className={`w-5 h-5 transition-colors ${
+                className={`w-[20px] h-[20px] transition-colors ${
                   isActive ? 'text-[var(--rupyo-accent)]' : 'text-[var(--rupyo-muted)]'
                 }`}
               />
               <span
-                className={`text-[11px] font-medium whitespace-nowrap ${
-                  isActive ? 'text-[var(--rupyo-text)]' : 'text-[var(--rupyo-muted)]'
+                className={`text-[11px] font-medium whitespace-nowrap transition-colors ${
+                  isActive ? 'text-[var(--rupyo-accent)]' : 'text-[var(--rupyo-muted)]'
                 }`}
               >
                 {item.label}

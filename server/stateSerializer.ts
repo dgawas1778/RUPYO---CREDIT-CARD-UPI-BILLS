@@ -1,4 +1,5 @@
 import type Database from 'better-sqlite3';
+import { paiseToRupeesNumber, storedRupeesToPaise } from '../shared/paymentValidation.ts';
 import {
   calculateDueStatus,
   computeCashbackOptimiser,
@@ -15,6 +16,8 @@ export function buildClientState(db: Database.Database, userId: string) {
     email: string;
     pan_masked: string;
     kyc_verified: number;
+    email_verified?: number;
+    email_verification_pending?: number;
     cibil_score: number;
     member_since: string;
     avatar_data: string | null;
@@ -113,6 +116,7 @@ export function buildClientState(db: Database.Database, userId: string) {
     coins_earned: number;
     cashback_earned: number;
     failure_reason: string | null;
+    settle_after: number | null;
   }>;
 
   const alertRows = db
@@ -220,12 +224,97 @@ export function buildClientState(db: Database.Database, userId: string) {
       mobile: user.mobile,
       pan: user.pan_masked,
       kycVerified: Boolean(user.kyc_verified),
+      emailVerified: Boolean(user.email_verified),
+      emailVerificationStatus: user.email_verified
+        ? 'Verified'
+        : user.email_verification_pending
+        ? 'Verification Pending'
+        : 'Unverified',
       memberSince: user.member_since,
       avatarUrl: user.avatar_data || '',
       cibilScore: score,
     },
     consentPreferences: JSON.parse(user.consent_json),
-    creditBuilder: JSON.parse(user.credit_builder_json),
+    creditBuilder: (() => {
+      const savedCb = JSON.parse(user.credit_builder_json || '{}');
+      const hasBillPayments = txnRows.some(
+        (t) => t.kind === 'Card Bill' || t.kind === 'Utility Bill' || t.kind === 'Loan EMI'
+      );
+      const hasObligations = cardRows.length > 0 || utilityRows.length > 0;
+      const hasOverdueBill = utilityRows.some((b) => calculateDueStatus(b.due_date, b.status === 'PAID').isOverdue);
+      const hasOverdueCard = cardRows.some((c) => calculateDueStatus(c.due_date, c.current_due === 0).isOverdue);
+      const hasFailedBillTxn = txnRows.some(
+        (t) =>
+          (t.kind === 'Card Bill' || t.kind === 'Utility Bill' || t.kind === 'Loan EMI') && t.status === 'Failed'
+      );
+      const canTrackPayments = hasBillPayments || hasObligations;
+      const payOnTimeDone = canTrackPayments && !hasOverdueBill && !hasOverdueCard && !hasFailedBillTxn;
+
+      const canTrackUtilization = cardRows.length > 0 && totalCardLimit > 0;
+      const utilTarget = typeof savedCb.utilizationTargetPct === 'number' ? savedCb.utilizationTargetPct : 30;
+      const utilLowDone = canTrackUtilization && aggUtil < utilTarget;
+
+      // Simulated inquiry feed (no live bureau pull in MVP); clearly labeled as simulated data
+      const hasSimulatedInquiryFeed = Boolean(user.kyc_verified) || score >= 300;
+      const avoidHardPullDone = hasSimulatedInquiryFeed ? true : false;
+
+      const canTrackOldestAccount = cardRows.length > 0;
+      const hasActiveCard = cardRows.some((c) => c.card_frozen === 0);
+
+      const monthlyChecklist = [
+        {
+          id: 'pay_on_time',
+          title: 'Pay your bills on time',
+          completed: payOnTimeDone,
+          trackingUnavailable: !canTrackPayments,
+          dataSource: canTrackPayments ? ('recorded' as const) : ('unavailable' as const),
+          statusNote: !canTrackPayments
+            ? 'Tracking unavailable'
+            : payOnTimeDone
+            ? 'No overdue or failed bill payments'
+            : 'Overdue or failed payment recorded',
+        },
+        {
+          id: 'keep_util_low',
+          title: `Keep card usage below ${utilTarget}%`,
+          completed: utilLowDone,
+          trackingUnavailable: !canTrackUtilization,
+          dataSource: canTrackUtilization ? ('recorded' as const) : ('unavailable' as const),
+          statusNote: !canTrackUtilization
+            ? 'Tracking unavailable'
+            : `${aggUtil}% utilization across linked cards`,
+        },
+        {
+          id: 'avoid_hard_pull',
+          title: 'Avoid unnecessary credit applications',
+          completed: avoidHardPullDone,
+          trackingUnavailable: !hasSimulatedInquiryFeed,
+          dataSource: hasSimulatedInquiryFeed ? ('simulated' as const) : ('unavailable' as const),
+          statusNote: !hasSimulatedInquiryFeed
+            ? 'Tracking unavailable'
+            : 'Simulated data · 1 inquiry in 12 mos',
+        },
+        {
+          id: 'maintain_mix',
+          title: 'Keep oldest credit account active',
+          completed: canTrackOldestAccount && hasActiveCard,
+          trackingUnavailable: !canTrackOldestAccount,
+          dataSource: canTrackOldestAccount ? ('simulated' as const) : ('unavailable' as const),
+          statusNote: !canTrackOldestAccount
+            ? 'Tracking unavailable'
+            : hasActiveCard
+            ? 'Simulated data · Oldest linked card active'
+            : 'No active linked credit card',
+        },
+      ];
+
+      return {
+        targetScore: typeof savedCb.targetScore === 'number' ? savedCb.targetScore : 760,
+        goalsCompleted: monthlyChecklist.filter((g) => g.completed).map((g) => g.id),
+        utilizationTargetPct: utilTarget,
+        monthlyChecklist,
+      };
+    })(),
     bankAccounts: bankRows.map((b) => ({
       id: b.id,
       bankName: b.bank_name,
@@ -233,7 +322,14 @@ export function buildClientState(db: Database.Database, userId: string) {
       maskedAccount: b.masked_account,
       ifsc: b.ifsc,
       vpa: b.vpa,
-      balance: Math.max(0, b.ledger_balance - b.pending_debits - b.applicable_holds),
+      balance: paiseToRupeesNumber(
+        Math.max(
+          0,
+          storedRupeesToPaise(b.ledger_balance) -
+            storedRupeesToPaise(b.pending_debits) -
+            storedRupeesToPaise(b.applicable_holds)
+        )
+      ),
       ledgerBalance: b.ledger_balance,
       pendingDebits: b.pending_debits,
       applicableHolds: b.applicable_holds,
@@ -327,6 +423,8 @@ export function buildClientState(db: Database.Database, userId: string) {
       coinsEarned: t.coins_earned || undefined,
       cashbackEarned: t.cashback_earned || undefined,
       failureReason: t.failure_reason || undefined,
+      statusReason: t.failure_reason || undefined,
+      settleAfter: t.settle_after || undefined,
     })),
     selectedBureau: 'CIBIL',
     bureauReports: {
@@ -353,16 +451,16 @@ export function buildClientState(db: Database.Database, userId: string) {
       },
       Experian: {
         bureau: 'Experian',
-        score: Math.min(900, score + 9),
-        rating: 'Excellent',
+        score,
+        rating: score >= 750 ? 'Excellent' : score >= 700 ? 'Good' : 'Fair',
         lastUpdated: getTodayIsoDate(),
         history: [
-          { month: 'Jul', score: Math.max(300, score - 13) },
-          { month: 'Aug', score: Math.max(300, score - 9) },
-          { month: 'Sep', score: Math.max(300, score - 4) },
-          { month: 'Oct', score: Math.min(900, score + 1) },
-          { month: 'Nov', score: Math.min(900, score + 5) },
-          { month: 'Dec', score: Math.min(900, score + 9) },
+          { month: 'Jul', score: Math.max(300, score - 25) },
+          { month: 'Aug', score: Math.max(300, score - 21) },
+          { month: 'Sep', score: Math.max(300, score - 16) },
+          { month: 'Oct', score: Math.max(300, score - 11) },
+          { month: 'Nov', score: Math.max(300, score - 6) },
+          { month: 'Dec', score },
         ],
         factors: {
           paymentHistory: { label: 'Payment History', value: '100% On-Time', status: 'emerald', impact: 'High Impact' },
@@ -374,16 +472,16 @@ export function buildClientState(db: Database.Database, userId: string) {
       },
       Equifax: {
         bureau: 'Equifax',
-        score: Math.max(300, score - 7),
-        rating: score - 7 >= 750 ? 'Excellent' : 'Good',
+        score,
+        rating: score >= 750 ? 'Excellent' : score >= 700 ? 'Good' : 'Fair',
         lastUpdated: getTodayIsoDate(),
         history: [
-          { month: 'Jul', score: Math.max(300, score - 30) },
-          { month: 'Aug', score: Math.max(300, score - 27) },
-          { month: 'Sep', score: Math.max(300, score - 22) },
-          { month: 'Oct', score: Math.max(300, score - 16) },
-          { month: 'Nov', score: Math.max(300, score - 12) },
-          { month: 'Dec', score: Math.max(300, score - 7) },
+          { month: 'Jul', score: Math.max(300, score - 25) },
+          { month: 'Aug', score: Math.max(300, score - 21) },
+          { month: 'Sep', score: Math.max(300, score - 16) },
+          { month: 'Oct', score: Math.max(300, score - 11) },
+          { month: 'Nov', score: Math.max(300, score - 6) },
+          { month: 'Dec', score },
         ],
         factors: {
           paymentHistory: { label: 'Payment History', value: '100% On-Time', status: 'emerald', impact: 'High Impact' },
@@ -395,16 +493,16 @@ export function buildClientState(db: Database.Database, userId: string) {
       },
       'CRIF High Mark': {
         bureau: 'CRIF High Mark',
-        score: Math.max(300, score - 4),
-        rating: score - 4 >= 750 ? 'Excellent' : 'Good',
+        score,
+        rating: score >= 750 ? 'Excellent' : score >= 700 ? 'Good' : 'Fair',
         lastUpdated: getTodayIsoDate(),
         history: [
-          { month: 'Jul', score: Math.max(300, score - 27) },
-          { month: 'Aug', score: Math.max(300, score - 23) },
-          { month: 'Sep', score: Math.max(300, score - 18) },
-          { month: 'Oct', score: Math.max(300, score - 14) },
-          { month: 'Nov', score: Math.max(300, score - 9) },
-          { month: 'Dec', score: Math.max(300, score - 4) },
+          { month: 'Jul', score: Math.max(300, score - 25) },
+          { month: 'Aug', score: Math.max(300, score - 21) },
+          { month: 'Sep', score: Math.max(300, score - 16) },
+          { month: 'Oct', score: Math.max(300, score - 11) },
+          { month: 'Nov', score: Math.max(300, score - 6) },
+          { month: 'Dec', score },
         ],
         factors: {
           paymentHistory: { label: 'Payment History', value: '100% On-Time', status: 'emerald', impact: 'High Impact' },

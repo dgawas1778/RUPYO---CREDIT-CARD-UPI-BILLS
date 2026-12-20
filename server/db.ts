@@ -3,6 +3,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { decryptSensitive, encryptSensitive, hashMpin, maskPanDisplay } from './crypto.ts';
+import {
+  DEFAULT_DEMO_ELIGIBLE_SCORE,
+  DEFAULT_DEMO_INITIAL_COINS,
+  deriveDemoEligibleScore,
+} from '../shared/demoScore.ts';
 import { addDaysIso, getTodayIsoDate } from './finance.ts';
 import { isRedisConfigured, isServerlessRuntime, redisPipeline } from './redisClient.ts';
 
@@ -104,7 +109,7 @@ function initializeSchema(db: Database.Database): void {
       pan_encrypted TEXT NOT NULL,
       pan_masked TEXT NOT NULL,
       kyc_verified INTEGER NOT NULL DEFAULT 1,
-      cibil_score INTEGER NOT NULL DEFAULT 785,
+      cibil_score INTEGER NOT NULL DEFAULT ${DEFAULT_DEMO_ELIGIBLE_SCORE},
       member_since TEXT NOT NULL,
       avatar_data TEXT,
       mpin_hash TEXT NOT NULL,
@@ -112,7 +117,7 @@ function initializeSchema(db: Database.Database): void {
       webauthn_cred_id TEXT,
       preferred_language TEXT NOT NULL DEFAULT 'en',
       theme_mode TEXT NOT NULL DEFAULT 'dark',
-      rewards_balance INTEGER NOT NULL DEFAULT 12500,
+      rewards_balance INTEGER NOT NULL DEFAULT ${DEFAULT_DEMO_INITIAL_COINS},
       cashback_balance INTEGER NOT NULL DEFAULT 0,
       spin_remaining INTEGER NOT NULL DEFAULT 2,
       scratch_available INTEGER NOT NULL DEFAULT 1,
@@ -249,6 +254,7 @@ function initializeSchema(db: Database.Database): void {
       coins_earned INTEGER DEFAULT 0,
       cashback_earned INTEGER DEFAULT 0,
       failure_reason TEXT,
+      settle_after INTEGER,
       idempotency_key TEXT
     );
 
@@ -303,6 +309,56 @@ function initializeSchema(db: Database.Database): void {
       PRIMARY KEY (key, user_id)
     );
   `);
+
+  // Safe idempotent column migration for existing SQLite databases
+  const txnColumns = db.prepare(`PRAGMA table_info(transactions)`).all() as Array<{ name: string }>;
+  if (!txnColumns.some((c) => c.name === 'settle_after')) {
+    db.exec(`ALTER TABLE transactions ADD COLUMN settle_after INTEGER`);
+  }
+
+  const userColumns = db.prepare(`PRAGMA table_info(users)`).all() as Array<{ name: string }>;
+  if (!userColumns.some((c) => c.name === 'email_verified')) {
+    db.exec(`ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0`);
+  }
+  if (!userColumns.some((c) => c.name === 'email_verification_pending')) {
+    db.exec(`ALTER TABLE users ADD COLUMN email_verification_pending INTEGER NOT NULL DEFAULT 0`);
+  }
+
+  // One-time data baseline migration (verified existing DBs start at PRAGMA user_version = 0).
+  // Does not alter table structures or overwrite transacted coin balances.
+  const currentVersion = db.pragma('user_version', { simple: true }) as number;
+  if (currentVersion < 1) {
+    const migrateOnce = db.transaction(() => {
+      // Lower untouched demo coin balances from 12,500 -> 750 only (preserves spent/earned accounts).
+      db.prepare(
+        `UPDATE users
+         SET rewards_balance = ?
+         WHERE rewards_balance = 12500 AND spin_remaining = 2 AND scratch_available = 1`
+      ).run(DEFAULT_DEMO_INITIAL_COINS);
+
+      // Replace legacy hardcoded 785 score with deterministic user-ID-based 750–900 demo score.
+      const legacyUsers = db
+        .prepare(`SELECT id FROM users WHERE cibil_score = 785`)
+        .all() as Array<{ id: string }>;
+      const updateScore = db.prepare(`UPDATE users SET cibil_score = ? WHERE id = ?`);
+      const updateScoreNotif = db.prepare(
+        `UPDATE notifications
+         SET message = ?
+         WHERE user_id = ? AND id = ?`
+      );
+      for (const u of legacyUsers) {
+        const nextScore = deriveDemoEligibleScore(u.id);
+        updateScore.run(nextScore, u.id);
+        updateScoreNotif.run(
+          `Your simulated educational demo score moved from ${nextScore - 6} to ${nextScore} (not bureau-verified).`,
+          u.id,
+          `${u.id}-n4`
+        );
+      }
+      db.pragma('user_version = 1');
+    });
+    migrateOnce();
+  }
 }
 
 export function seedDefaultUserIfNeeded(db: Database.Database): void {
@@ -325,7 +381,7 @@ export function seedDefaultUserIfNeeded(db: Database.Database): void {
     email: 'aarav.kulkarni@example.in',
     pan: 'ABCPK4821M',
     mpin: '2580',
-    cibilScore: 785,
+    cibilScore: DEFAULT_DEMO_ELIGIBLE_SCORE,
   });
 }
 
@@ -353,7 +409,7 @@ export function seedUserAccount(
         member_since, avatar_data, mpin_hash, biometric_enabled, preferred_language, theme_mode,
         rewards_balance, cashback_balance, spin_remaining, scratch_available,
         consent_json, credit_builder_json, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, 0, 'en', 'dark', 12500, 488, 2, 1, ?, ?, ?)`
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, 0, 'en', 'dark', ?, 488, 2, 1, ?, ?, ?)`
     ).run(
       opts.userId,
       opts.mobile,
@@ -365,6 +421,7 @@ export function seedUserAccount(
       opts.cibilScore,
       'March 2025',
       hashMpin(opts.mpin),
+      DEFAULT_DEMO_INITIAL_COINS,
       JSON.stringify({
         pushNotifications: true,
         smsParsing: true,
@@ -1067,8 +1124,8 @@ export function seedUserAccount(
       {
         id: `${opts.userId}-n4`,
         tier: 2,
-        title: 'CIBIL Score Rose +6 Points',
-        msg: 'Your latest refresh moved your CIBIL score from 779 to 785.',
+        title: 'Demo Score Rose +6 Points',
+        msg: `Your simulated educational demo score moved from ${opts.cibilScore - 6} to ${opts.cibilScore} (not bureau-verified).`,
         ts: 'Yesterday',
         read: 0,
         tab: 'home',

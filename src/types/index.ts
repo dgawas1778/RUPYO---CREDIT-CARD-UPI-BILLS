@@ -54,6 +54,8 @@ export interface UserProfile {
   mobile: string;
   pan: string; // Masked PAN only from backend
   kycVerified: boolean;
+  emailVerified?: boolean;
+  emailVerificationStatus?: 'Unverified' | 'Verification Pending' | 'Verified';
   memberSince: string;
   avatarUrl: string;
   cibilScore: number;
@@ -168,6 +170,8 @@ export interface Transaction {
   coinsEarned?: number;
   cashbackEarned?: number;
   failureReason?: string;
+  statusReason?: string;
+  settleAfter?: number;
 }
 
 export interface BureauReport {
@@ -337,7 +341,14 @@ export interface CreditBuilderState {
   targetScore: number;
   goalsCompleted: string[];
   utilizationTargetPct: number;
-  monthlyChecklist: Array<{ id: string; title: string; completed: boolean }>;
+  monthlyChecklist: Array<{
+    id: string;
+    title: string;
+    completed: boolean;
+    trackingUnavailable?: boolean;
+    dataSource?: 'recorded' | 'simulated' | 'unavailable';
+    statusNote?: string;
+  }>;
 }
 
 export interface AppState {

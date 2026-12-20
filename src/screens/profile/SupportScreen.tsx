@@ -60,7 +60,7 @@ export const SupportScreen: React.FC = () => {
             value={ticketText}
             onChange={(e) => setTicketText(e.target.value)}
             placeholder="Describe your issue..."
-            className="flex-1 min-h-[46px] px-3.5 rounded-xl bg-[var(--rupyo-inset)] border border-[var(--rupyo-border)] text-sm text-[var(--rupyo-text)]"
+            className="rupyo-input flex-1 min-w-0 min-h-[46px]"
           />
           <button
             type="submit"

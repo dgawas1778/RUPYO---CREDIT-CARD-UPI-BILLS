@@ -29,6 +29,7 @@ export const AuthorizationSheet: React.FC<AuthorizationSheetProps> = ({
   const [busy, setBusy] = useState(false);
 
   const handleConfirmMpin = async () => {
+    if (busy) return;
     if (mpin.length !== 4) {
       setError('Enter your 4-digit RUPYO MPIN.');
       return;
@@ -50,6 +51,7 @@ export const AuthorizationSheet: React.FC<AuthorizationSheetProps> = ({
   };
 
   const handleBiometric = async () => {
+    if (busy) return;
     setBusy(true);
     setError('');
     const bioRes = await authService.verifyDeviceBiometric();
@@ -97,7 +99,16 @@ export const AuthorizationSheet: React.FC<AuthorizationSheetProps> = ({
             <span>Enter 4-Digit MPIN</span>
           </label>
 
-          <PinInput length={4} value={mpin} onChange={setMpin} masked label="4-digit MPIN" />
+          <PinInput
+            length={4}
+            value={mpin}
+            onChange={(next) => {
+              setMpin(next);
+              if (error) setError('');
+            }}
+            masked
+            label="4-digit MPIN"
+          />
           {error && <p className="text-xs text-[var(--rupyo-crimson)] leading-relaxed">{error}</p>}
         </div>
 
