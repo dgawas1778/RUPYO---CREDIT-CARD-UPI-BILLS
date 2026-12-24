@@ -9,6 +9,7 @@ import {
   CreditCard,
   Gauge,
   QrCode,
+  ReceiptText,
   ShieldAlert,
   ShieldCheck,
   TrendingUp,
@@ -19,6 +20,7 @@ import { TxnCategoryIcon } from '../../components/common/TxnCategoryIcon';
 import { useApp } from '../../context/AppContext';
 import { RUPYO_APP_ICON_URL } from '../../data/mockData';
 import { Transaction } from '../../types';
+import { getCardMetalFinish } from '../../utils/cardTheme';
 import { formatINR } from '../../utils/formatters';
 import { t } from '../../utils/i18n';
 import {
@@ -112,7 +114,7 @@ export const DashboardScreen: React.FC = () => {
 
   const readinessMeta =
     readiness.status === 'COVERED'
-      ? { label: t(lang, 'coveredTag'), color: 'text-[var(--rupyo-accent)]', icon: CheckCircle2 }
+      ? { label: t(lang, 'coveredTag'), color: 'text-[var(--rupyo-success)]', icon: CheckCircle2 }
       : readiness.status === 'TIGHT'
       ? { label: t(lang, 'tightTag'), color: 'text-[var(--rupyo-amber)]', icon: Clock }
       : { label: t(lang, 'shortfallTag'), color: 'text-[var(--rupyo-crimson)]', icon: AlertTriangle };
@@ -121,14 +123,19 @@ export const DashboardScreen: React.FC = () => {
 
   const quickActions = [
     { label: 'Scan & Pay', icon: QrCode, onClick: () => setActiveTab('pay') },
-    { label: 'Cards & Bills', icon: CreditCard, onClick: () => setActiveTab('cards') },
-    { label: 'Credit Score', icon: Gauge, onClick: () => openRoute({ view: 'score' }) },
+    { label: 'Cards', icon: CreditCard, onClick: () => setActiveTab('cards') },
+    {
+      label: 'Bills',
+      icon: ReceiptText,
+      onClick: () => openRoute({ view: 'bill-pay', preselectedCategory: 'Credit Card' }, 'cards'),
+    },
+    { label: 'Score', icon: Gauge, onClick: () => openRoute({ view: 'score' }) },
     { label: 'Rewards', icon: Award, onClick: () => setActiveTab('rewards') },
   ];
 
   return (
-    <div className="px-4 pt-5 pb-24 space-y-6">
-      {/* Section 1: Compact Header */}
+    <div className="px-5 pt-6 pb-24 space-y-7">
+      {/* Section 1: Minimal Editorial Header */}
       <header className="flex items-center justify-between gap-3">
         <button
           type="button"
@@ -139,7 +146,7 @@ export const DashboardScreen: React.FC = () => {
             <img
               src={state.userProfile.avatarUrl}
               alt={firstName}
-              className="w-10 h-10 rounded-full object-cover border border-[var(--rupyo-border)]"
+              className="w-10 h-10 rounded-full object-cover border border-[var(--rupyo-border-strong)]"
             />
           ) : (
             <img
@@ -149,8 +156,10 @@ export const DashboardScreen: React.FC = () => {
             />
           )}
           <div>
-            <p className="text-xs text-[var(--rupyo-muted)]">{t(lang, 'welcomeBack')}</p>
-            <h1 className="text-base font-semibold text-[var(--rupyo-text)] leading-tight">{firstName}</h1>
+            <p className="rupyo-label">{t(lang, 'welcomeBack')}</p>
+            <h1 className="font-editorial text-[26px] text-[var(--rupyo-text)] leading-[1.08] mt-0.5">
+              {firstName}
+            </h1>
           </div>
         </button>
 
@@ -158,28 +167,26 @@ export const DashboardScreen: React.FC = () => {
           type="button"
           aria-label="Open notifications"
           onClick={() => openRoute({ view: 'notifications' })}
-          className="relative min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-[var(--rupyo-text)] hover:bg-[var(--rupyo-surface-hover)] transition-colors"
+          className="relative min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full border border-[var(--rupyo-border)] bg-[var(--rupyo-surface)] text-[var(--rupyo-text)] hover:border-[var(--rupyo-border-strong)] transition-colors"
         >
-          <Bell className="w-5 h-5" />
+          <Bell className="w-[18px] h-[18px]" strokeWidth={1.65} />
           {unreadNotifs > 0 && (
-            <span className="absolute top-2 right-2 min-w-[16px] h-4 px-1 rounded-full bg-[var(--rupyo-crimson)] text-[10px] font-semibold text-white flex items-center justify-center tabular-nums">
-              {unreadNotifs}
-            </span>
+            <span className="absolute top-2.5 right-2.5 w-2 h-2 rounded-full bg-[var(--rupyo-accent)] ring-2 ring-[var(--rupyo-surface)]" />
           )}
         </button>
       </header>
 
-      {/* Section 2: Single Primary Financial Overview Card */}
-      <NeoCard className="p-5 space-y-4">
-        <div className="space-y-1">
-          <p className="text-xs text-[var(--rupyo-muted)]">Total Outstanding</p>
-          <p className="text-[30px] font-bold tabular-nums text-[var(--rupyo-text)] leading-tight tracking-tight">
+      {/* Section 2: Hero Financial Summary (Total Outstanding Credit Card Dues) */}
+      <section className="space-y-4">
+        <div className="space-y-1.5">
+          <p className="rupyo-label">Total Outstanding Dues</p>
+          <p className="text-[40px] font-semibold tabular-nums text-[var(--rupyo-text)] leading-[1.05] tracking-[-0.03em]">
             {formatINR(totalDues)}
           </p>
-          <p className="text-xs text-[var(--rupyo-muted)] pt-0.5">
+          <p className="text-xs text-[var(--rupyo-muted)] pt-1">
             {urgentCard ? (
               <>
-                Next due: <span className="font-medium text-[var(--rupyo-text)]">{urgentCard.bankName}</span>
+                Next due <span className="font-medium text-[var(--rupyo-text)]">{urgentCard.bankName}</span>
                 {' · '}
                 <span
                   className={
@@ -194,48 +201,47 @@ export const DashboardScreen: React.FC = () => {
                 </span>
               </>
             ) : (
-              <span className="text-[var(--rupyo-accent)] font-medium">All cards paid for this cycle</span>
+              <span className="text-[var(--rupyo-success)] font-medium">All cards settled for this cycle</span>
             )}
           </p>
         </div>
 
-        {/* Quiet Secondary Metrics Row */}
-        <div className="flex items-center justify-between pt-3 border-t border-[var(--rupyo-border)] text-xs">
+        {/* Quiet Secondary Metrics Strip */}
+        <div className="flex items-center justify-between py-3 border-y border-[var(--rupyo-border)] text-xs gap-3">
           <button
             type="button"
             onClick={() => openRoute({ view: 'score' })}
-            className="text-left hover:opacity-80 transition-opacity"
+            className="text-left hover:opacity-80 transition-opacity min-w-0"
           >
-            <span className="text-[var(--rupyo-muted)]">{state.selectedBureau} Demo Score </span>
-            <span className="font-semibold tabular-nums text-[var(--rupyo-text)]">{cibilScore}</span>
+            <span className="text-[var(--rupyo-muted)] block text-[11px]">{state.selectedBureau} Score</span>
+            <span className="font-semibold tabular-nums text-[var(--rupyo-text)] text-sm mt-0.5 block">
+              {cibilScore}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setReadinessOpen(true)}
+            className="text-center hover:opacity-80 transition-opacity min-w-0"
+          >
+            <span className="text-[var(--rupyo-muted)] block text-[11px]">Readiness</span>
+            <span className={`inline-flex items-center gap-1 font-medium text-xs mt-1 ${readinessMeta.color}`}>
+              <ReadinessIcon className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">{readinessMeta.label}</span>
+            </span>
           </button>
 
           <button
             type="button"
             onClick={() => setCashbackSheetOpen(true)}
-            className="text-right hover:opacity-80 transition-opacity"
+            className="text-right hover:opacity-80 transition-opacity min-w-0"
           >
-            <span className="text-[var(--rupyo-muted)]">Cashback </span>
-            <span className="font-semibold tabular-nums text-[var(--rupyo-accent)]">
+            <span className="text-[var(--rupyo-muted)] block text-[11px]">Cashback</span>
+            <span className="font-semibold tabular-nums text-[var(--rupyo-success)] text-sm mt-0.5 block">
               {formatINR(state.cashbackBalance)}
             </span>
           </button>
         </div>
-
-        {/* Compact Dues Readiness Link */}
-        <button
-          type="button"
-          onClick={() => setReadinessOpen(true)}
-          className="w-full flex items-center justify-between text-xs py-1 text-left"
-        >
-          <span className={`flex items-center gap-1.5 font-medium ${readinessMeta.color}`}>
-            <ReadinessIcon className="w-3.5 h-3.5 shrink-0" />
-            <span>{readinessMeta.label}</span>
-          </span>
-          <span className="text-[var(--rupyo-muted)] hover:text-[var(--rupyo-text)]">
-            {t(lang, 'viewBreakdown')}
-          </span>
-        </button>
 
         {/* Single Dominant CTA */}
         {urgentCard ? (
@@ -249,7 +255,7 @@ export const DashboardScreen: React.FC = () => {
             }
             className="w-full btn-primary flex items-center justify-center"
           >
-            Pay {urgentCard.bankName} ({formatINR(urgentCard.currentDue)})
+            Pay {urgentCard.bankName} · {formatINR(urgentCard.currentDue)}
           </button>
         ) : (
           <button
@@ -261,10 +267,68 @@ export const DashboardScreen: React.FC = () => {
             <span>Scan &amp; Pay</span>
           </button>
         )}
-      </NeoCard>
+      </section>
 
-      {/* Section 3: 4 Quick Actions */}
-      <section aria-label="Quick Actions" className="grid grid-cols-4 gap-2.5">
+      {/* Section 3: Horizontal Credit Card Carousel */}
+      {state.linkedCards.length > 0 && (
+        <section aria-label="Your Credit Cards" className="space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="rupyo-label">Your Cards</h2>
+            <button
+              type="button"
+              onClick={() => setActiveTab('cards')}
+              className="text-xs font-medium text-[var(--rupyo-accent)] hover:underline min-h-[28px]"
+            >
+              {t(lang, 'viewAll')}
+            </button>
+          </div>
+          <div className="flex gap-3 overflow-x-auto no-scrollbar snap-x snap-mandatory -mx-5 px-5 pb-1">
+            {state.linkedCards.map((card) => {
+              const isPaid = card.currentDue === 0;
+              const isOverdue = card.dueStatus === 'OVERDUE' || card.dueStatus === 'DUE_TODAY';
+              return (
+                <button
+                  key={card.id}
+                  type="button"
+                  onClick={() => openRoute({ view: 'card-detail', cardId: card.id }, 'cards')}
+                  className={`snap-start shrink-0 w-[238px] rounded-[18px] p-4 bg-gradient-to-br card-metal-sheen border text-left text-[#F5F3EF] space-y-5 shadow-[0_8px_24px_rgba(0,0,0,0.22)] active:scale-[0.985] transition-transform ${getCardMetalFinish(
+                    card
+                  )}`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-[10.5px] uppercase tracking-[0.08em] text-[#9E9A92]">{card.bankName}</p>
+                      <p className="text-sm font-medium mt-0.5 truncate">{card.cardName}</p>
+                    </div>
+                    <span className="text-[11px] font-mono-tabular text-[#B8B4AC] shrink-0">
+                      ···· {card.lastFour}
+                    </span>
+                  </div>
+
+                  <div className="flex items-end justify-between gap-2">
+                    <div>
+                      <p className="text-[10px] uppercase tracking-[0.06em] text-[#929292]">Due</p>
+                      <p className="text-lg font-semibold font-mono-tabular leading-tight mt-0.5">
+                        {formatINR(card.currentDue)}
+                      </p>
+                    </div>
+                    <span
+                      className={`text-[11px] font-medium ${
+                        isPaid ? 'text-[#39C982]' : isOverdue ? 'text-[#E66B6B]' : 'text-[#D6C28A]'
+                      }`}
+                    >
+                      {isPaid ? 'Paid' : card.cardFrozen ? 'Frozen' : card.dueStatus === 'OVERDUE' ? 'Overdue' : card.dueLabel}
+                    </span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* Section 4: 5 Minimal Quick Actions */}
+      <section aria-label="Quick Actions" className="grid grid-cols-5 gap-1.5">
         {quickActions.map((action) => {
           const Icon = action.icon;
           return (
@@ -272,10 +336,12 @@ export const DashboardScreen: React.FC = () => {
               key={action.label}
               type="button"
               onClick={action.onClick}
-              className="min-h-[76px] rounded-[14px] neo-card flex flex-col items-center justify-center gap-2 px-1 hover:border-[var(--rupyo-border-strong)] active:scale-[0.98] transition-all"
+              className="min-h-[68px] rounded-[14px] flex flex-col items-center justify-center gap-2 px-0.5 hover:bg-[var(--rupyo-surface)] active:scale-[0.96] transition-all"
             >
-              <Icon className="w-5 h-5 text-[var(--rupyo-text)]" />
-              <span className="text-[11px] font-medium text-[var(--rupyo-text-secondary)] leading-tight text-center">
+              <span className="w-10 h-10 rounded-full border border-[var(--rupyo-border)] bg-[var(--rupyo-surface)] flex items-center justify-center">
+                <Icon className="w-[17px] h-[17px] text-[var(--rupyo-text)]" strokeWidth={1.65} />
+              </span>
+              <span className="text-[10.5px] font-medium text-[var(--rupyo-text-secondary)] leading-none whitespace-nowrap">
                 {action.label}
               </span>
             </button>
@@ -283,14 +349,68 @@ export const DashboardScreen: React.FC = () => {
         })}
       </section>
 
-      {/* Section 4: Important Alerts (Max 2 items) */}
+      {/* Section 5: Understated Recent Activity Ledger (Latest 3 Transactions Only) */}
+      <section className="space-y-3" aria-label="Recent Activity">
+        <div className="flex items-center justify-between">
+          <h2 className="rupyo-label">{t(lang, 'recentActivity')}</h2>
+          <button
+            type="button"
+            onClick={openPayHistory}
+            className="text-xs font-medium text-[var(--rupyo-accent)] hover:underline min-h-[28px]"
+          >
+            {t(lang, 'viewAll')}
+          </button>
+        </div>
+
+        {recentActivity.length === 0 ? (
+          <div className="py-6 border-y border-[var(--rupyo-border)] text-center">
+            <p className="text-xs text-[var(--rupyo-muted)]">No recent transactions yet.</p>
+          </div>
+        ) : (
+          <div className="divide-y divide-[var(--rupyo-border)] border-y border-[var(--rupyo-border)]">
+            {recentActivity.map((txn) => (
+              <button
+                key={txn.id}
+                type="button"
+                onClick={() => setSelectedTxn(txn)}
+                className="w-full py-3.5 flex items-center justify-between gap-3 text-left hover:opacity-85 transition-opacity"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-9 h-9 rounded-full bg-[var(--rupyo-surface)] border border-[var(--rupyo-border)] flex items-center justify-center shrink-0">
+                    <TxnCategoryIcon kind={txn.kind} className="w-4 h-4 text-[var(--rupyo-muted)]" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-[13.5px] font-medium text-[var(--rupyo-text)] truncate">{txn.title}</p>
+                    <p className="text-[11px] text-[var(--rupyo-muted)] truncate mt-0.5">
+                      {txn.kind} · {txn.timestamp}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="text-right shrink-0">
+                  <p className={`text-[13.5px] font-semibold tabular-nums ${getTxnAmountColorClass(txn)}`}>
+                    {formatTxnAmountDisplay(txn, 'C')}
+                  </p>
+                  {shouldShowTxnRowStatus(txn) && (
+                    <p className={`text-[11px] ${getTxnStatusTextClass(txn)}`}>
+                      {txn.status}
+                    </p>
+                  )}
+                </div>
+              </button>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* Section 6: Quiet Financial Insights & Alerts (Max 2 items) */}
       <section className="space-y-2.5" aria-label="Important Alerts">
         <div className="flex items-center justify-between">
-          <h2 className="text-[15px] font-semibold text-[var(--rupyo-text)]">Alerts</h2>
+          <h2 className="rupyo-label">Insights &amp; Alerts</h2>
           <button
             type="button"
             onClick={() => openRoute({ view: 'notifications' })}
-            className="text-xs font-medium text-[var(--rupyo-accent)] hover:underline min-h-[32px]"
+            className="text-xs font-medium text-[var(--rupyo-accent)] hover:underline min-h-[28px]"
           >
             {t(lang, 'viewAll')}
           </button>
@@ -299,10 +419,10 @@ export const DashboardScreen: React.FC = () => {
         {topAlerts.length === 0 ? (
           <NeoCard
             onClick={() => openRoute({ view: 'protect' })}
-            className="p-3.5 flex items-center justify-between gap-3"
+            className="px-4 py-3.5 flex items-center justify-between gap-3"
           >
             <div className="flex items-center gap-2.5 min-w-0">
-              <ShieldCheck className="w-4 h-4 text-[var(--rupyo-accent)] shrink-0" />
+              <ShieldCheck className="w-4 h-4 text-[var(--rupyo-success)] shrink-0" />
               <p className="text-xs font-medium text-[var(--rupyo-text)] truncate">
                 All statements and payments look clear
               </p>
@@ -317,7 +437,7 @@ export const DashboardScreen: React.FC = () => {
                 <NeoCard
                   key={alert.id}
                   onClick={alert.onClick}
-                  className="p-3.5 flex items-center justify-between gap-3"
+                  className="px-4 py-3.5 flex items-center justify-between gap-3"
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     <Icon
@@ -335,60 +455,6 @@ export const DashboardScreen: React.FC = () => {
               );
             })}
           </div>
-        )}
-      </section>
-
-      {/* Section 5: Recent Activity (Latest 3 Transactions Only) */}
-      <section className="space-y-2.5" aria-label="Recent Activity">
-        <div className="flex items-center justify-between">
-          <h2 className="text-[15px] font-semibold text-[var(--rupyo-text)]">{t(lang, 'recentActivity')}</h2>
-          <button
-            type="button"
-            onClick={openPayHistory}
-            className="text-xs font-medium text-[var(--rupyo-accent)] hover:underline min-h-[32px]"
-          >
-            {t(lang, 'viewAll')}
-          </button>
-        </div>
-
-        {recentActivity.length === 0 ? (
-          <NeoCard className="p-5 text-center">
-            <p className="text-xs text-[var(--rupyo-muted)]">No recent transactions yet.</p>
-          </NeoCard>
-        ) : (
-          <NeoCard className="divide-y divide-[var(--rupyo-border)] overflow-hidden">
-            {recentActivity.map((txn) => (
-              <button
-                key={txn.id}
-                type="button"
-                onClick={() => setSelectedTxn(txn)}
-                className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-[var(--rupyo-surface-hover)] transition-colors"
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-9 h-9 rounded-[10px] neo-inset flex items-center justify-center shrink-0">
-                    <TxnCategoryIcon kind={txn.kind} />
-                  </div>
-                  <div className="min-w-0">
-                    <p className="text-[13px] font-medium text-[var(--rupyo-text)] truncate">{txn.title}</p>
-                    <p className="text-[11px] text-[var(--rupyo-muted)] truncate">
-                      {txn.kind} · {txn.timestamp}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="text-right shrink-0">
-                  <p className={`text-[13px] font-semibold tabular-nums ${getTxnAmountColorClass(txn)}`}>
-                    {formatTxnAmountDisplay(txn, 'C')}
-                  </p>
-                  {shouldShowTxnRowStatus(txn) && (
-                    <p className={`text-[11px] ${getTxnStatusTextClass(txn)}`}>
-                      {txn.status}
-                    </p>
-                  )}
-                </div>
-              </button>
-            ))}
-          </NeoCard>
         )}
       </section>
 
@@ -415,7 +481,7 @@ export const DashboardScreen: React.FC = () => {
             </div>
             <div className="flex justify-between pt-2 border-t border-[var(--rupyo-border)] font-semibold">
               <span className="text-[var(--rupyo-text)]">{t(lang, 'availableFunds')}</span>
-              <span className="tabular-nums text-[var(--rupyo-accent)]">{formatINR(readiness.totalAvailableFunds)}</span>
+              <span className="tabular-nums text-[var(--rupyo-success)]">{formatINR(readiness.totalAvailableFunds)}</span>
             </div>
           </div>
 
@@ -455,7 +521,7 @@ export const DashboardScreen: React.FC = () => {
           <div className="p-4 rounded-[12px] neo-inset flex items-center justify-between gap-3">
             <div>
               <p className="text-xs text-[var(--rupyo-muted)]">Available Balance</p>
-              <p className="text-2xl font-bold tabular-nums text-[var(--rupyo-accent)] mt-0.5">
+              <p className="text-2xl font-bold tabular-nums text-[var(--rupyo-success)] mt-0.5">
                 {formatINR(state.cashbackBalance)}
               </p>
             </div>
@@ -525,8 +591,8 @@ export const DashboardScreen: React.FC = () => {
               </div>
               {selectedTxn.cashbackEarned ? (
                 <div className="flex justify-between py-2.5">
-                  <span className="text-[var(--rupyo-accent)]">Cashback</span>
-                  <span className="tabular-nums font-semibold text-[var(--rupyo-accent)]">
+                  <span className="text-[var(--rupyo-success)]">Cashback</span>
+                  <span className="tabular-nums font-semibold text-[var(--rupyo-success)]">
                     +{formatINR(selectedTxn.cashbackEarned)}
                   </span>
                 </div>

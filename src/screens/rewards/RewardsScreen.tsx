@@ -8,12 +8,12 @@ import { formatINR } from '../../utils/formatters';
 import { t } from '../../utils/i18n';
 
 const SPIN_SEGMENTS = [
-  { label: '500 Coins', coins: 500, color: '#1F242D' },
-  { label: '1,500 Coins', coins: 1500, color: '#132A20' },
-  { label: '250 Coins', coins: 250, color: '#272017' },
-  { label: '2,500 Coins', coins: 2500, color: '#1A242D' },
-  { label: '750 Coins', coins: 750, color: '#221C29' },
-  { label: '5,000 Jackpot', coins: 5000, color: '#163325' },
+  { label: '500 Coins', coins: 500, color: '#1F1E1C' },
+  { label: '1,500 Coins', coins: 1500, color: '#2B261C' },
+  { label: '250 Coins', coins: 250, color: '#191919' },
+  { label: '2,500 Coins', coins: 2500, color: '#26231D' },
+  { label: '750 Coins', coins: 750, color: '#201F1C' },
+  { label: '5,000 Jackpot', coins: 5000, color: '#332C1D' },
 ];
 
 const VOUCHER_CATEGORIES = ['All', 'Shopping', 'Fitness', 'Dining', 'Travel', 'Entertainment'] as const;
@@ -120,9 +120,9 @@ export const RewardsScreen: React.FC = () => {
   const bonusAvailableCount = state.spinRemaining + (state.scratchAvailable ? 1 : 0);
 
   return (
-    <div className="px-4 pt-5 pb-28 space-y-5">
+    <div className="px-5 pt-6 pb-28 space-y-6">
       <div>
-        <h1 className="text-xl font-semibold text-[var(--rupyo-text)]">Rewards</h1>
+        <h1 className="font-editorial text-[26px] text-[var(--rupyo-text)] leading-tight">Rewards</h1>
         <p className="text-xs text-[var(--rupyo-muted)] mt-0.5">Cashback, coins, and member offers</p>
       </div>
 
@@ -130,25 +130,25 @@ export const RewardsScreen: React.FC = () => {
       <NeoCard className="p-5 space-y-4">
         <div className="flex items-start justify-between gap-3">
           <div>
-            <p className="text-xs font-medium text-[var(--rupyo-muted)]">RUPYO Coins</p>
-            <p className="text-3xl font-bold font-mono-tabular text-[var(--rupyo-text)] tracking-tight mt-0.5">
+            <p className="rupyo-label">RUPYO Coins</p>
+            <p className="text-[34px] font-semibold font-mono-tabular text-[var(--rupyo-text)] leading-[1.08] tracking-[-0.025em] mt-1">
               {state.rewardsBalance.toLocaleString('en-IN')}
             </p>
-            <p className="text-xs text-[var(--rupyo-muted)] mt-1">Redeem for brand vouchers below</p>
+            <p className="text-xs text-[var(--rupyo-muted)] mt-1">Redeem for curated brand vouchers below</p>
           </div>
-          <div className="w-10 h-10 rounded-xl neo-inset flex items-center justify-center shrink-0">
-            <Award className="w-5 h-5 text-[var(--rupyo-accent)]" />
+          <div className="w-10 h-10 rounded-full neo-inset flex items-center justify-center shrink-0">
+            <Award className="w-[18px] h-[18px] text-[var(--rupyo-accent)]" strokeWidth={1.65} />
           </div>
         </div>
 
-        <div className="pt-3.5 border-t border-[var(--rupyo-border)] flex items-center justify-between gap-3">
+        <div className="pt-4 border-t border-[var(--rupyo-border)] flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-9 h-9 rounded-xl neo-inset flex items-center justify-center shrink-0">
-              <Wallet className="w-4 h-4 text-[var(--rupyo-accent)]" />
+            <div className="w-9 h-9 rounded-full neo-inset flex items-center justify-center shrink-0">
+              <Wallet className="w-4 h-4 text-[var(--rupyo-success)]" strokeWidth={1.65} />
             </div>
             <div className="min-w-0">
               <p className="text-xs text-[var(--rupyo-muted)]">{t(state.language, 'cashbackWallet')}</p>
-              <p className="text-base font-bold font-mono-tabular text-[var(--rupyo-text)]">
+              <p className="text-base font-semibold font-mono-tabular text-[var(--rupyo-success)]">
                 {formatINR(state.cashbackBalance)}
               </p>
             </div>
@@ -164,7 +164,7 @@ export const RewardsScreen: React.FC = () => {
                 setWithdrawing(false);
               }
             }}
-            className="min-h-[40px] px-4 rounded-xl neo-button-volt text-xs font-semibold disabled:opacity-45 shrink-0"
+            className="min-h-[40px] px-4 btn-primary text-xs font-semibold disabled:opacity-45 shrink-0"
           >
             {withdrawing ? 'Transferring...' : t(state.language, 'withdrawToBank')}
           </button>
@@ -184,7 +184,7 @@ export const RewardsScreen: React.FC = () => {
             ₹{state.cashbackOptimiser.remainingCap} left
           </span>
         </div>
-        <div className="h-2 rounded-full bg-[var(--rupyo-inset)] overflow-hidden">
+        <div className="h-1.5 rounded-full bg-[var(--rupyo-inset)] overflow-hidden">
           <div
             className="h-full rounded-full bg-[var(--rupyo-accent)] transition-all duration-300"
             style={{ width: `${monthlyCapPct}%` }}
@@ -201,14 +201,14 @@ export const RewardsScreen: React.FC = () => {
       <button
         type="button"
         onClick={() => setBonusSheetOpen(true)}
-        className="w-full p-4 rounded-[14px] neo-card flex items-center justify-between gap-3 text-left hover:border-[var(--rupyo-accent)] transition-colors"
+        className="w-full p-4 rounded-[14px] neo-card flex items-center justify-between gap-3 text-left hover:border-[var(--rupyo-border-strong)] transition-colors"
       >
         <div className="flex items-center gap-3 min-w-0">
-          <div className="w-10 h-10 rounded-xl bg-[var(--rupyo-accent-bg)] flex items-center justify-center shrink-0">
-            <Sparkles className="w-4 h-4 text-[var(--rupyo-accent)]" />
+          <div className="w-10 h-10 rounded-full bg-[var(--rupyo-accent-bg)] flex items-center justify-center shrink-0">
+            <Sparkles className="w-4 h-4 text-[var(--rupyo-accent)]" strokeWidth={1.65} />
           </div>
           <div className="min-w-0">
-            <p className="text-sm font-semibold text-[var(--rupyo-text)]">Member Bonus</p>
+            <p className="text-sm font-medium text-[var(--rupyo-text)]">Member Bonus</p>
             <p className="text-xs text-[var(--rupyo-muted)] truncate">
               {state.spinRemaining} {state.spinRemaining === 1 ? 'spin' : 'spins'} ·{' '}
               {state.scratchAvailable ? '1 scratch card ready' : 'Scratch card claimed'}
@@ -228,10 +228,10 @@ export const RewardsScreen: React.FC = () => {
       </button>
 
       {/* 4. Redeem Rewards — Brand Vouchers */}
-      <section className="space-y-3">
+      <section className="space-y-3.5">
         <div className="flex items-center justify-between">
-          <h2 className="text-sm font-semibold text-[var(--rupyo-text)]">Redeem Rewards</h2>
-          <span className="text-xs text-[var(--rupyo-muted)]">{filteredVouchers.length} vouchers</span>
+          <h2 className="rupyo-label">Brand Vouchers</h2>
+          <span className="text-xs text-[var(--rupyo-muted)] tabular-nums">{filteredVouchers.length} offers</span>
         </div>
 
         <div className="relative">
@@ -241,7 +241,7 @@ export const RewardsScreen: React.FC = () => {
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Search Myntra, Cult.fit, Swiggy..."
-            className="w-full min-h-[48px] pl-10 pr-4 rounded-xl bg-[var(--rupyo-surface)] border border-[var(--rupyo-border)] text-sm text-[var(--rupyo-text)] placeholder:text-[var(--rupyo-muted)] focus:outline-none focus:border-[var(--rupyo-accent)]"
+            className="rupyo-input pl-10 pr-4 bg-[var(--rupyo-surface)]"
           />
         </div>
 
@@ -251,10 +251,10 @@ export const RewardsScreen: React.FC = () => {
               key={cat}
               type="button"
               onClick={() => setCategoryFilter(cat)}
-              className={`shrink-0 min-h-[40px] px-3.5 rounded-xl text-xs font-medium border ${
+              className={`shrink-0 min-h-[38px] px-3.5 rounded-xl text-xs font-medium border transition-colors ${
                 categoryFilter === cat
                   ? 'bg-[var(--rupyo-surface)] border-[var(--rupyo-accent)] text-[var(--rupyo-text)]'
-                  : 'bg-[var(--rupyo-inset)] border-[var(--rupyo-border)] text-[var(--rupyo-muted)]'
+                  : 'bg-[var(--rupyo-inset)] border-[var(--rupyo-border)] text-[var(--rupyo-muted)] hover:text-[var(--rupyo-text)]'
               }`}
             >
               {cat}
@@ -271,7 +271,7 @@ export const RewardsScreen: React.FC = () => {
                 setSearchQuery('');
                 setCategoryFilter('All');
               }}
-              className="min-h-[44px] px-4 rounded-xl neo-button-volt text-xs font-semibold"
+              className="min-h-[44px] px-4 btn-primary text-xs font-semibold"
             >
               Show All Vouchers
             </button>
@@ -283,17 +283,21 @@ export const RewardsScreen: React.FC = () => {
                 key={v.id}
                 type="button"
                 onClick={() => setActiveVoucher(v)}
-                className="p-4 rounded-2xl neo-card text-left flex flex-col justify-between gap-3 hover:border-[var(--rupyo-accent)] min-h-[146px]"
+                className="p-4 rounded-[16px] neo-card text-left flex flex-col justify-between gap-3 hover:border-[var(--rupyo-border-strong)] active:scale-[0.985] transition-all min-h-[146px]"
               >
                 <div className="space-y-1">
-                  <p className="text-[11px] text-[var(--rupyo-muted)]">{v.category}</p>
-                  <p className="text-sm font-bold text-[var(--rupyo-text)]">{v.brand}</p>
+                  <p className="text-[10.5px] uppercase tracking-[0.06em] text-[var(--rupyo-muted)]">{v.category}</p>
+                  <p className="text-sm font-semibold text-[var(--rupyo-text)]">{v.brand}</p>
                   <p className="text-xs text-[var(--rupyo-text-secondary)] line-clamp-2">{v.title}</p>
                 </div>
 
-                <div className="pt-2 border-t border-[var(--rupyo-border)] flex items-center justify-between gap-1">
-                  <span className="text-xs font-semibold text-[var(--rupyo-amber)]">{v.valueLabel}</span>
-                  <span className="text-[11px] font-mono-tabular text-[var(--rupyo-accent)]">
+                <div className="pt-2.5 border-t border-[var(--rupyo-border)] flex items-center justify-between gap-1">
+                  <span className="text-xs font-medium text-[var(--rupyo-text)]">{v.valueLabel}</span>
+                  <span
+                    className={`text-[11px] font-mono-tabular font-medium ${
+                      v.redeemed ? 'text-[var(--rupyo-success)]' : 'text-[var(--rupyo-accent)]'
+                    }`}
+                  >
                     {v.redeemed ? 'Unlocked' : `${v.coinCost.toLocaleString('en-IN')} C`}
                   </span>
                 </div>
@@ -348,13 +352,13 @@ export const RewardsScreen: React.FC = () => {
           {gameMode === 'spin' ? (
             <div className="flex flex-col items-center space-y-4 py-1">
               <div className="relative flex flex-col items-center">
-                <div className="w-0 h-0 border-l-[8px] border-r-[8px] border-t-[14px] border-l-transparent border-r-transparent border-t-[#1ED760] z-10 -mb-2" />
+                <div className="w-0 h-0 border-l-[8px] border-r-[8px] border-t-[14px] border-l-transparent border-r-transparent border-t-[#D6C28A] z-10 -mb-2" />
                 <div
                   style={{
                     transform: `rotate(${rotation}deg)`,
                     transition: spinning ? 'transform 2.5s cubic-bezier(0.16, 1, 0.3, 1)' : 'none',
                   }}
-                  className="w-52 h-52 rounded-full border-4 border-[var(--rupyo-border)] shadow-xl overflow-hidden relative bg-[#16161A]"
+                  className="w-52 h-52 rounded-full border-4 border-[var(--rupyo-border)] shadow-xl overflow-hidden relative bg-[#161616]"
                 >
                   <svg viewBox="0 0 200 200" className="w-full h-full">
                     {SPIN_SEGMENTS.map((seg, i) => {
@@ -375,13 +379,13 @@ export const RewardsScreen: React.FC = () => {
                           <path
                             d={`M 100 100 L ${x1} ${y1} A 100 100 0 0 1 ${x2} ${y2} Z`}
                             fill={seg.color}
-                            stroke="#2C2C2C"
+                            stroke="#3A352A"
                             strokeWidth="1"
                           />
                           <text
                             x={tx}
                             y={ty}
-                            fill="#F5F5F7"
+                            fill="#F5F3EF"
                             fontSize="9"
                             fontWeight="600"
                             textAnchor="middle"
@@ -393,13 +397,13 @@ export const RewardsScreen: React.FC = () => {
                         </g>
                       );
                     })}
-                    <circle cx="100" cy="100" r="18" fill="#0D0D0D" stroke="#1ED760" strokeWidth="2" />
+                    <circle cx="100" cy="100" r="18" fill="#101010" stroke="#D6C28A" strokeWidth="2" />
                   </svg>
                 </div>
               </div>
 
               {spinPrize && (
-                <p className="text-xs font-semibold text-[var(--rupyo-accent)]">
+                <p className="text-xs font-semibold text-[var(--rupyo-success)]">
                   Won {spinPrize}! Credited to your RUPYO Coins balance.
                 </p>
               )}
@@ -408,7 +412,7 @@ export const RewardsScreen: React.FC = () => {
                 type="button"
                 disabled={spinning || state.spinRemaining <= 0}
                 onClick={() => void handleSpin()}
-                className="w-full min-h-[48px] rounded-xl neo-button-volt font-semibold text-sm disabled:opacity-45 flex items-center justify-center gap-2"
+                className="w-full btn-primary font-semibold text-sm disabled:opacity-45 flex items-center justify-center gap-2"
               >
                 <Sparkles className="w-4 h-4" />
                 <span>
@@ -422,10 +426,10 @@ export const RewardsScreen: React.FC = () => {
             </div>
           ) : (
             <div className="space-y-3">
-              <div className="relative h-36 rounded-2xl overflow-hidden border border-[var(--rupyo-border)] bg-gradient-to-br from-[#172820] to-[#121215] text-[#F5F5F7] flex flex-col items-center justify-center text-center p-4 select-none">
-                <Gift className="w-8 h-8 text-[#7BFF00] mb-1.5" />
-                <p className="text-lg font-bold font-mono-tabular">+1,000 Bonus Coins</p>
-                <p className="text-xs text-[#7BFF00]">
+              <div className="relative h-36 rounded-2xl overflow-hidden border border-[#3C372D] bg-gradient-to-br from-[#262219] to-[#141310] text-[#F5F3EF] flex flex-col items-center justify-center text-center p-4 select-none">
+                <Gift className="w-8 h-8 text-[#D6C28A] mb-1.5" strokeWidth={1.5} />
+                <p className="text-lg font-semibold font-mono-tabular">+1,000 Bonus Coins</p>
+                <p className="text-xs text-[#D6C28A]">
                   {scratchRevealed ? 'Credited to your balance!' : 'Mystery Member Reward'}
                 </p>
 
@@ -510,8 +514,8 @@ export const RewardsScreen: React.FC = () => {
             </div>
 
             {selectedVoucherState.redeemed ? (
-              <div className="p-4 rounded-xl bg-[var(--rupyo-accent-bg)] border border-[var(--rupyo-accent)]/35 space-y-2">
-                <div className="flex items-center gap-2 text-xs font-semibold text-[var(--rupyo-accent)]">
+              <div className="p-4 rounded-xl bg-[var(--rupyo-success-bg)] border border-[var(--rupyo-success)]/30 space-y-2">
+                <div className="flex items-center gap-2 text-xs font-semibold text-[var(--rupyo-success)]">
                   <CheckCircle2 className="w-4 h-4" />
                   <span>Promo Code Unlocked</span>
                 </div>
@@ -537,7 +541,7 @@ export const RewardsScreen: React.FC = () => {
                 type="button"
                 disabled={state.rewardsBalance < selectedVoucherState.coinCost}
                 onClick={() => void redeemVoucher(selectedVoucherState.id)}
-                className="w-full min-h-[48px] rounded-xl neo-button-volt font-semibold text-sm disabled:opacity-45"
+                className="w-full btn-primary font-semibold text-sm disabled:opacity-45"
               >
                 {state.rewardsBalance < selectedVoucherState.coinCost
                   ? `Need ${(selectedVoucherState.coinCost - state.rewardsBalance).toLocaleString('en-IN')} more Coins`

@@ -53,7 +53,6 @@ interface AppContextValue {
   toggleConsent: (key: keyof ConsentPreferences, value?: boolean) => Promise<void>;
   signOut: () => Promise<void>;
   revokeSession: (sessionId: string) => Promise<void>;
-  resetDemoData: () => Promise<void>;
   // Profile Avatar
   uploadAvatar: (dataUrl: string) => Promise<void>;
   removeAvatar: () => Promise<void>;
@@ -311,22 +310,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [showToast]
   );
 
-  const resetDemoData = useCallback(async () => {
-    if (!getAuthToken()) {
-      setState({ ...INITIAL_PREAUTH_STATE, themeMode: state.themeMode, language: state.language });
-      return;
-    }
-    const res = await apiFetch<{ token: string; state: AppState }>('/api/account/reset', {
-      method: 'POST',
-    });
-    setAuthToken(res.token);
-    setState(res.state);
-    setActiveTabState('home');
-    setSubRoute({ view: 'root' });
-    setPayViewMode('scan');
-    showToast('Account data restored to clean baseline', 'emerald');
-  }, [showToast, state.themeMode, state.language]);
-
   const uploadAvatar = useCallback(
     async (dataUrl: string) => {
       const res = await apiFetch<{ state: AppState }>('/api/profile/avatar', {
@@ -559,7 +542,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         toggleConsent,
         signOut,
         revokeSession,
-        resetDemoData,
         uploadAvatar,
         removeAvatar,
         toggleCardSettingWithOtp,

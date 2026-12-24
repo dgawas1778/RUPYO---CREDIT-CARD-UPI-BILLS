@@ -3,15 +3,15 @@ import { formatINR } from './formatters';
 
 /**
  * Shared transaction amount color rule (identical across Dark Mode & Light Mode via semantic tokens):
- * - Pending: amber/yellow
- * - Failed: red/crimson
- * - Credited (Success credit): RUPYO green accent
- * - Debited (Success debit): normal primary text color (white/light in Dark Mode, dark slate in Light Mode)
+ * - Pending: warm amber
+ * - Failed: coral/crimson
+ * - Credited (Success credit): semantic emerald green (--rupyo-success)
+ * - Debited (Success debit): normal primary text color (alabaster in Dark Mode, charcoal in Light Mode)
  */
 export function getTxnAmountColorClass(txn: Pick<Transaction, 'status' | 'direction'>): string {
   if (txn.status === 'Pending') return 'text-[var(--rupyo-amber)]';
   if (txn.status === 'Failed') return 'text-[var(--rupyo-crimson)]';
-  if (txn.direction === 'credit') return 'text-[var(--rupyo-accent)]';
+  if (txn.direction === 'credit') return 'text-[var(--rupyo-success)]';
   return 'text-[var(--rupyo-text)]';
 }
 
@@ -44,6 +44,6 @@ export function getTxnStatusTextClass(txn: Pick<Transaction, 'status'>): string 
 export function getTxnReceiptHeaderClass(txn: Pick<Transaction, 'status' | 'direction'>): string {
   if (txn.status === 'Pending') return 'text-[var(--rupyo-amber)]';
   if (txn.status === 'Failed') return 'text-[var(--rupyo-crimson)]';
-  if (txn.direction === 'credit') return 'text-[var(--rupyo-accent)]';
+  if (txn.direction === 'credit') return 'text-[var(--rupyo-success)]';
   return 'text-[var(--rupyo-muted)]';
 }

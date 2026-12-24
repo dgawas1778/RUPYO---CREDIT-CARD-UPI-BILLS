@@ -44,25 +44,27 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
             initial={{ y: '100%' }}
             animate={{ y: 0 }}
             exit={{ y: '100%' }}
-            transition={{ type: 'spring', damping: 30, stiffness: 320 }}
-            className="relative z-10 w-full md:max-w-[468px] lg:max-w-[430px] max-h-[88vh] flex flex-col rounded-t-[24px] bg-[var(--rupyo-surface)] border-t border-x border-[var(--rupyo-border)] shadow-2xl"
+            transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+            className="relative z-10 w-full md:max-w-[480px] lg:max-w-[430px] max-h-[88vh] flex flex-col rounded-t-[26px] bg-[var(--rupyo-surface)] border-t border-x border-[var(--rupyo-border)] shadow-2xl"
           >
             <div className="pt-3 pb-1 flex justify-center shrink-0">
-              <div className="w-10 h-1.5 rounded-full bg-[var(--rupyo-border)]" />
+              <div className="w-9 h-1 rounded-full bg-[var(--rupyo-border-strong)]" />
             </div>
 
-            <div className="px-5 pt-2 pb-4 border-b border-[var(--rupyo-border)] flex items-start justify-between gap-3 shrink-0">
+            <div className="px-5 pt-2.5 pb-4 border-b border-[var(--rupyo-border)] flex items-start justify-between gap-3 shrink-0">
               <div className="min-w-0">
-                <h3 className="text-lg font-semibold text-[var(--rupyo-text)] leading-snug">{title}</h3>
-                {subtitle && <p className="text-xs text-[var(--rupyo-muted)] mt-0.5">{subtitle}</p>}
+                <h3 className="text-[17px] font-semibold tracking-[-0.015em] text-[var(--rupyo-text)] leading-snug">
+                  {title}
+                </h3>
+                {subtitle && <p className="text-xs text-[var(--rupyo-muted)] mt-0.5 leading-relaxed">{subtitle}</p>}
               </div>
               <button
                 type="button"
                 onClick={onClose}
                 aria-label="Close sheet"
-                className="min-w-[48px] min-h-[48px] -mr-2 -mt-2 flex items-center justify-center rounded-xl text-[var(--rupyo-muted)] hover:text-[var(--rupyo-text)] hover:bg-[var(--rupyo-surface-hover)] transition-colors"
+                className="min-w-[44px] min-h-[44px] -mr-2 -mt-2 flex items-center justify-center rounded-xl text-[var(--rupyo-muted)] hover:text-[var(--rupyo-text)] hover:bg-[var(--rupyo-surface-hover)] transition-colors"
               >
-                <X className="w-5 h-5" />
+                <X className="w-[18px] h-[18px]" strokeWidth={1.75} />
               </button>
             </div>
 

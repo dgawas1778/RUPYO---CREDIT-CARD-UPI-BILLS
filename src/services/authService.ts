@@ -48,7 +48,10 @@ function base64UrlToUint8Array(str: string): Uint8Array {
 }
 
 export const authService = {
-  async sendOtp(mobile: string, purpose: 'login' | 'signup' | 'card_control' = 'login'): Promise<OtpSendResult> {
+  async sendOtp(
+    mobile: string,
+    purpose: 'login' | 'signup' | 'card_control' | 'mpin_change' | 'mpin_reset' | 'card_remove' = 'login'
+  ): Promise<OtpSendResult> {
     try {
       return await apiFetch<OtpSendResult>('/api/auth/otp/send', {
         method: 'POST',
@@ -69,7 +72,7 @@ export const authService = {
   async verifyOtp(params: {
     otpSessionId: string;
     mobile: string;
-    purpose: 'login' | 'signup' | 'card_control';
+    purpose: 'login' | 'signup' | 'card_control' | 'mpin_change' | 'mpin_reset' | 'card_remove';
     otp: string;
   }): Promise<OtpVerifyResult> {
     try {
@@ -184,6 +187,51 @@ export const authService = {
     } catch (err) {
       return { verified: false, message: err instanceof Error ? err.message : 'Incorrect MPIN.' };
     }
+  },
+
+  async verifyCurrentMpin(
+    currentMpin: string
+  ): Promise<{ verified: boolean; changeTicket?: string; expiresInSeconds?: number; error?: string }> {
+    return apiFetch<{ verified: boolean; changeTicket: string; expiresInSeconds: number }>(
+      '/api/auth/mpin/change/verify-current',
+      {
+        method: 'POST',
+        body: { currentMpin },
+      }
+    );
+  },
+
+  async completeMpinChange(params: {
+    changeTicket: string;
+    newMpin: string;
+    confirmMpin: string;
+    otpSessionId: string;
+    otp: string;
+  }): Promise<{ ok: boolean; message: string; state: AppState }> {
+    return apiFetch<{ ok: boolean; message: string; state: AppState }>('/api/auth/mpin/change/complete', {
+      method: 'POST',
+      body: params,
+    });
+  },
+
+  async completeForgotMpin(params: {
+    mobile?: string;
+    otpSessionId: string;
+    otp: string;
+    newMpin: string;
+    confirmMpin: string;
+  }): Promise<{ ok: boolean; message: string; token?: string; state: AppState }> {
+    const res = await apiFetch<{ ok: boolean; message: string; token?: string; state: AppState }>(
+      '/api/auth/mpin/forgot/complete',
+      {
+        method: 'POST',
+        body: params,
+      }
+    );
+    if (res.token) {
+      setAuthToken(res.token);
+    }
+    return res;
   },
 
   async isPlatformBiometricSupported(): Promise<boolean> {

@@ -9,7 +9,9 @@ export type SubRoute =
   | { view: 'protect' }
   | { view: 'score' }
   | { view: 'notifications' }
-  | { view: 'support' };
+  | { view: 'support' }
+  | { view: 'support-chat'; ticketId?: string }
+  | { view: 'bank-accounts' };
 
 export type OnboardingStep =
   | 'SCR-01' // Splash
@@ -108,6 +110,7 @@ export interface CreditCard {
   internationalEnabled: boolean;
   gradientClass: string;
   accentHex: string;
+  hasStoredCredentials?: boolean;
   recentSpends: CardTransactionItem[];
 }
 
@@ -351,9 +354,60 @@ export interface CreditBuilderState {
   }>;
 }
 
+export interface SupportTicket {
+  id: string;
+  category: string;
+  status: 'Open' | 'Escalated' | 'Resolved';
+  transactionRefs: string[];
+  escalationNote?: string;
+  messageCount: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface SupportMessage {
+  id: string;
+  sender: 'user' | 'assistant' | 'system';
+  body: string;
+  engine?: 'gemini' | 'guided_fallback' | null;
+  redactedTypes?: string[];
+  createdAt: number;
+}
+
+export interface CardRemovalCheck {
+  cardId: string;
+  cardLabel: string;
+  canRemove: boolean;
+  duesAmount: number;
+  pendingTxnCount: number;
+  pendingTxns: Array<{
+    id: string;
+    title: string;
+    amount: number;
+    reference_id: string;
+    timestamp: string;
+  }>;
+  warning: string;
+}
+
+export interface BankBalanceResponse {
+  bankId: string;
+  bankName: string;
+  nickname: string;
+  maskedAccount: string;
+  accountType: string;
+  balance: number;
+  ledgerBalance: number;
+  pendingDebits: number;
+  applicableHolds: number;
+  checkedAt: number;
+  demoDisclosure: string;
+}
+
 export interface AppState {
   themeMode: ThemeMode;
   language: LanguageMode;
+  demoVaultActive?: boolean;
   authState: AuthState;
   userProfile: UserProfile;
   consentPreferences: ConsentPreferences;

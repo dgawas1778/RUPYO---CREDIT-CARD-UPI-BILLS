@@ -251,55 +251,55 @@ export const PaymentResultView: React.FC<PaymentResultViewProps> = ({
             transition={{ type: 'spring', stiffness: 280, damping: 24 }}
             className={`rounded-3xl neo-card p-6 text-center space-y-4 border ${
               isSuccess
-                ? 'border-[var(--rupyo-accent)]/45'
+                ? 'border-[var(--rupyo-success)]/35'
                 : isPending
-                ? 'border-[var(--rupyo-amber)]/45'
-                : 'border-[var(--rupyo-crimson)]/45'
+                ? 'border-[var(--rupyo-amber)]/35'
+                : 'border-[var(--rupyo-crimson)]/35'
             }`}
           >
             {/* Status Icon Stage */}
             <div className="flex justify-center">
               {isSuccess ? (
-                <div className="w-20 h-20 rounded-full bg-[var(--rupyo-accent-bg)] border border-[var(--rupyo-accent)]/40 flex items-center justify-center">
+                <div className="w-20 h-20 rounded-full bg-[var(--rupyo-success-bg)] border border-[var(--rupyo-success)]/35 flex items-center justify-center">
                   <svg viewBox="0 0 64 64" className="w-12 h-12" aria-hidden="true">
                     <motion.path
                       d="M18 33 L28 43 L47 22"
                       fill="none"
-                      stroke="var(--rupyo-accent)"
-                      strokeWidth="5.5"
+                      stroke="var(--rupyo-success)"
+                      strokeWidth="5"
                       strokeLinecap="round"
                       strokeLinejoin="round"
                       initial={{ pathLength: 0 }}
                       animate={{ pathLength: 1 }}
-                      transition={{ duration: 0.45, ease: 'easeOut' }}
+                      transition={{ duration: 0.42, ease: 'easeOut' }}
                     />
                   </svg>
                 </div>
               ) : isPending ? (
                 <motion.div
-                  animate={{ scale: [1, 1.05, 1] }}
+                  animate={{ scale: [1, 1.04, 1] }}
                   transition={{ duration: 1.8, repeat: Infinity, ease: 'easeInOut' }}
-                  className="w-20 h-20 rounded-full bg-[var(--rupyo-amber-bg)] border border-[var(--rupyo-amber)]/40 text-[var(--rupyo-amber)] flex items-center justify-center"
+                  className="w-20 h-20 rounded-full bg-[var(--rupyo-amber-bg)] border border-[var(--rupyo-amber)]/35 text-[var(--rupyo-amber)] flex items-center justify-center"
                 >
-                  <Clock className="w-10 h-10" />
+                  <Clock className="w-9 h-9" />
                 </motion.div>
               ) : (
                 <motion.div
-                  initial={{ rotate: -8, scale: 0.85 }}
+                  initial={{ rotate: -6, scale: 0.88 }}
                   animate={{ rotate: 0, scale: 1 }}
-                  transition={{ type: 'spring', stiffness: 320, damping: 16 }}
-                  className="w-20 h-20 rounded-full bg-[var(--rupyo-crimson-bg)] border border-[var(--rupyo-crimson)]/40 text-[var(--rupyo-crimson)] flex items-center justify-center"
+                  transition={{ duration: 0.25, ease: [0.22, 1, 0.36, 1] }}
+                  className="w-20 h-20 rounded-full bg-[var(--rupyo-crimson-bg)] border border-[var(--rupyo-crimson)]/35 text-[var(--rupyo-crimson)] flex items-center justify-center"
                 >
-                  <AlertTriangle className="w-10 h-10" />
+                  <AlertTriangle className="w-9 h-9" />
                 </motion.div>
               )}
             </div>
 
             <div>
               <p
-                className={`text-xs font-semibold uppercase tracking-wide ${
+                className={`text-xs font-semibold uppercase tracking-[0.08em] ${
                   isSuccess
-                    ? 'text-[var(--rupyo-accent)]'
+                    ? 'text-[var(--rupyo-success)]'
                     : isPending
                     ? 'text-[var(--rupyo-amber)]'
                     : 'text-[var(--rupyo-crimson)]'
@@ -308,7 +308,7 @@ export const PaymentResultView: React.FC<PaymentResultViewProps> = ({
                 {statusHeading}
               </p>
               <h2
-                className={`text-3xl font-bold font-mono-tabular mt-1 ${
+                className={`text-3xl font-semibold font-mono-tabular mt-1 ${
                   isSuccess
                     ? 'text-[var(--rupyo-text)]'
                     : isPending
@@ -374,8 +374,8 @@ export const PaymentResultView: React.FC<PaymentResultViewProps> = ({
                 </div>
                 {result.cashbackEarned > 0 && (
                   <div className="flex justify-between pt-2 border-t border-[var(--rupyo-border)]">
-                    <span className="text-[var(--rupyo-accent)] font-semibold">Cashback Credited</span>
-                    <span className="font-mono-tabular font-bold text-[var(--rupyo-accent)]">
+                    <span className="text-[var(--rupyo-success)] font-medium">Cashback Credited</span>
+                    <span className="font-mono-tabular font-semibold text-[var(--rupyo-success)]">
                       +{formatINR(result.cashbackEarned)}
                     </span>
                   </div>
@@ -415,7 +415,7 @@ export const PaymentResultView: React.FC<PaymentResultViewProps> = ({
                 <button
                   type="button"
                   onClick={onRetry}
-                  className="flex-1 min-h-[48px] rounded-xl neo-button-volt font-semibold text-sm flex items-center justify-center gap-1.5"
+                  className="flex-1 btn-primary flex items-center justify-center gap-1.5"
                 >
                   <RefreshCw className="w-4 h-4" />
                   <span>{t(language, 'retryPayment')}</span>
@@ -426,8 +426,8 @@ export const PaymentResultView: React.FC<PaymentResultViewProps> = ({
                 onClick={onDone}
                 className={`flex-1 min-h-[48px] rounded-xl font-semibold text-sm ${
                   !isSuccess && !isPending && onRetry
-                    ? 'bg-[var(--rupyo-inset)] border border-[var(--rupyo-border)] text-[var(--rupyo-text)]'
-                    : 'neo-button-volt'
+                    ? 'btn-secondary'
+                    : 'btn-primary'
                 }`}
               >
                 {t(language, 'done')}

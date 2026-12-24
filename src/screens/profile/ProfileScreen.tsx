@@ -13,7 +13,6 @@ import {
   MessageSquareText,
   Moon,
   Pencil,
-  RotateCcw,
   ShieldCheck,
   Smartphone,
   Sun,
@@ -22,6 +21,7 @@ import {
   User,
 } from 'lucide-react';
 import { BottomSheet } from '../../components/common/BottomSheet';
+import { MpinFlowSheet } from '../../components/common/MpinFlowSheet';
 import { NeoCard } from '../../components/common/NeoCard';
 import { PinInput } from '../../components/common/PinInput';
 import { useApp } from '../../context/AppContext';
@@ -41,15 +41,13 @@ export const ProfileScreen: React.FC = () => {
     removeAvatar,
     revokeSession,
     signOut,
-    resetDemoData,
     replaceServerState,
     showToast,
   } = useApp();
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [mpinModalOpen, setMpinModalOpen] = useState(false);
-  const [nextMpin, setNextMpin] = useState('');
-  const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
+  const [mpinInitialMode, setMpinInitialMode] = useState<'change' | 'forgot'>('change');
 
   // Email verification & edit state
   const [emailEditOpen, setEmailEditOpen] = useState(false);
@@ -223,15 +221,15 @@ export const ProfileScreen: React.FC = () => {
   const privacyRows = consentRows.slice(1);
 
   return (
-    <div className="px-4 pt-5 pb-28 space-y-5">
+    <div className="px-5 pt-4 pb-28 space-y-6">
       <div>
-        <h1 className="text-xl font-semibold text-[var(--rupyo-text)]">Profile</h1>
-        <p className="text-xs text-[var(--rupyo-muted)] mt-0.5">Account, security, and preferences</p>
+        <h1 className="font-editorial text-[30px] leading-tight text-[var(--rupyo-text)]">Profile</h1>
+        <p className="text-xs text-[var(--rupyo-muted)] mt-1">Account, security, and preferences</p>
       </div>
 
       {/* 1. Personal Information */}
-      <section className="space-y-2">
-        <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--rupyo-muted)] px-0.5">
+      <section className="space-y-2.5">
+        <h2 className="rupyo-label px-0.5">
           Personal Information
         </h2>
         <NeoCard className="p-4 space-y-4">
@@ -244,15 +242,15 @@ export const ProfileScreen: React.FC = () => {
                   className="w-full h-full object-cover"
                 />
               ) : (
-                <User className="w-7 h-7 text-[var(--rupyo-accent)]" />
+                <User className="w-6 h-6 text-[var(--rupyo-muted)]" strokeWidth={1.65} />
               )}
             </div>
             <div className="min-w-0 flex-1">
-              <p className="text-base font-semibold text-[var(--rupyo-text)] truncate">{state.userProfile.fullName}</p>
-              <p className="text-xs font-mono-tabular text-[var(--rupyo-text-secondary)] mt-0.5">
+              <p className="font-editorial text-[21px] leading-tight text-[var(--rupyo-text)] truncate">{state.userProfile.fullName}</p>
+              <p className="text-xs font-mono-tabular text-[var(--rupyo-text-secondary)] mt-1">
                 {maskMobile(state.userProfile.mobile)} · PAN {maskPan(state.userProfile.pan)}
               </p>
-              <p className="text-[11px] font-medium text-[var(--rupyo-accent)] mt-0.5">
+              <p className={`text-[11px] font-medium mt-0.5 ${state.userProfile.kycVerified ? 'text-[var(--rupyo-success)]' : 'text-[var(--rupyo-accent)]'}`}>
                 {state.userProfile.kycVerified ? 'KYC Verified' : 'Credit Builder Member'}
               </p>
             </div>
@@ -272,7 +270,7 @@ export const ProfileScreen: React.FC = () => {
               <span
                 className={`text-[11px] font-semibold shrink-0 flex items-center gap-1 ${
                   emailStatus === 'Verified'
-                    ? 'text-[var(--rupyo-accent)]'
+                    ? 'text-[var(--rupyo-success)]'
                     : emailStatus === 'Verification Pending'
                     ? 'text-[var(--rupyo-amber)]'
                     : 'text-[var(--rupyo-muted)]'
@@ -289,7 +287,7 @@ export const ProfileScreen: React.FC = () => {
                   type="button"
                   disabled={emailOtpBusy}
                   onClick={() => void handleRequestEmailOtp()}
-                  className="flex-1 min-h-[38px] px-3 rounded-lg neo-button-volt text-xs font-semibold disabled:opacity-50"
+                  className="flex-1 min-h-[38px] px-3 rounded-lg btn-primary text-xs font-semibold disabled:opacity-50"
                 >
                   {emailOtpBusy ? 'Sending...' : 'Verify Email'}
                 </button>
@@ -323,7 +321,7 @@ export const ProfileScreen: React.FC = () => {
               onClick={() => fileInputRef.current?.click()}
               className="flex-1 min-h-[40px] px-3 rounded-xl bg-[var(--rupyo-inset)] border border-[var(--rupyo-border)] text-xs font-medium text-[var(--rupyo-text)] flex items-center justify-center gap-1.5"
             >
-              <Upload className="w-3.5 h-3.5 text-[var(--rupyo-accent)]" />
+              <Upload className="w-3.5 h-3.5 text-[var(--rupyo-muted)]" />
               <span>{state.userProfile.avatarUrl ? 'Change Photo' : 'Upload Photo'}</span>
             </button>
             {state.userProfile.avatarUrl && (
@@ -341,55 +339,60 @@ export const ProfileScreen: React.FC = () => {
       </section>
 
       {/* 2. Linked Accounts */}
-      <section className="space-y-2">
-        <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--rupyo-muted)] px-0.5">
+      <section className="space-y-2.5">
+        <h2 className="rupyo-label px-0.5">
           Linked Accounts
         </h2>
         <div className="grid grid-cols-2 gap-3">
           <NeoCard onClick={() => openRoute({ view: 'root' }, 'cards')} className="p-4 space-y-1">
             <p className="text-xs text-[var(--rupyo-muted)]">Credit Cards</p>
-            <p className="text-lg font-bold font-mono-tabular text-[var(--rupyo-text)]">
+            <p className="text-lg font-semibold font-mono-tabular text-[var(--rupyo-text)]">
               {state.linkedCards.length} Cards
             </p>
             <p className="text-xs font-medium text-[var(--rupyo-accent)]">Manage →</p>
           </NeoCard>
-          <NeoCard onClick={() => openRoute({ view: 'root' }, 'pay')} className="p-4 space-y-1">
+          <NeoCard onClick={() => openRoute({ view: 'bank-accounts' })} className="p-4 space-y-1">
             <p className="text-xs text-[var(--rupyo-muted)]">Bank Accounts</p>
-            <p className="text-lg font-bold font-mono-tabular text-[var(--rupyo-text)]">
+            <p className="text-lg font-semibold font-mono-tabular text-[var(--rupyo-text)]">
               {state.bankAccounts.length} Linked
             </p>
-            <p className="text-xs font-medium text-[var(--rupyo-accent)]">Manage →</p>
+            <p className="text-xs font-medium text-[var(--rupyo-accent)]">View →</p>
           </NeoCard>
         </div>
       </section>
 
       {/* 3. Security & Access */}
-      <section className="space-y-2">
-        <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--rupyo-muted)] px-0.5">
+      <section className="space-y-2.5">
+        <h2 className="rupyo-label px-0.5">
           Security &amp; Access
         </h2>
         <NeoCard className="p-4 space-y-3">
-          <button
-            type="button"
-            onClick={() => setMpinModalOpen(true)}
-            className="w-full min-h-[48px] py-2 flex items-center justify-between border-b border-[var(--rupyo-border)] text-left"
-          >
-            <div className="flex items-center gap-3">
-              <KeyRound className="w-4 h-4 text-[var(--rupyo-accent)]" />
-              <div>
-                <p className="text-sm font-medium text-[var(--rupyo-text)]">Change 4-Digit MPIN</p>
-                <p className="text-xs text-[var(--rupyo-muted)]">Used to authorize payments</p>
+          <div className="py-2 flex items-center justify-between gap-2 border-b border-[var(--rupyo-border)]">
+            <button
+              type="button"
+              onClick={() => {
+                setMpinInitialMode('change');
+                setMpinModalOpen(true);
+              }}
+              className="flex-1 min-h-[44px] flex items-center justify-between text-left"
+            >
+              <div className="flex items-center gap-3">
+                <KeyRound className="w-4 h-4 text-[var(--rupyo-text-secondary)]" strokeWidth={1.65} />
+                <div>
+                  <p className="text-sm font-medium text-[var(--rupyo-text)]">Change MPIN</p>
+                  <p className="text-xs text-[var(--rupyo-muted)]">Update or recover your 4-digit PIN</p>
+                </div>
               </div>
-            </div>
-            <ChevronRight className="w-4 h-4 text-[var(--rupyo-muted)]" />
-          </button>
+              <ChevronRight className="w-4 h-4 text-[var(--rupyo-muted)]" />
+            </button>
+          </div>
 
           <div className="py-2 flex items-center justify-between gap-3 border-b border-[var(--rupyo-border)]">
             <div className="flex items-center gap-3">
-              <Fingerprint className="w-4 h-4 text-[var(--rupyo-accent)]" />
+              <Fingerprint className="w-4 h-4 text-[var(--rupyo-text-secondary)]" strokeWidth={1.65} />
               <div>
-                <p className="text-sm font-medium text-[var(--rupyo-text)]">Biometric Unlock</p>
-                <p className="text-xs text-[var(--rupyo-muted)]">Face ID / Touch ID with MPIN fallback</p>
+                <p className="text-sm font-medium text-[var(--rupyo-text)]">Biometric Login</p>
+                <p className="text-xs text-[var(--rupyo-muted)]">Use Touch ID or Face ID with MPIN fallback</p>
               </div>
             </div>
             <button
@@ -400,7 +403,7 @@ export const ProfileScreen: React.FC = () => {
               onClick={() => void handleToggleBiometric()}
               className={`min-w-[48px] min-h-[28px] p-1 rounded-full transition-colors flex items-center shrink-0 ${
                 state.authState.biometricEnabled
-                  ? 'bg-[#1ED760] justify-end'
+                  ? 'bg-[var(--rupyo-success)] justify-end'
                   : 'bg-[var(--rupyo-border-strong)] justify-start'
               }`}
             >
@@ -438,8 +441,8 @@ export const ProfileScreen: React.FC = () => {
       </section>
 
       {/* 4. Notifications */}
-      <section className="space-y-2">
-        <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--rupyo-muted)] px-0.5">
+      <section className="space-y-2.5">
+        <h2 className="rupyo-label px-0.5">
           Notifications
         </h2>
         <NeoCard className="p-4">
@@ -466,7 +469,7 @@ export const ProfileScreen: React.FC = () => {
               }}
               className={`min-w-[48px] min-h-[28px] p-1 rounded-full transition-colors flex items-center shrink-0 ${
                 state.consentPreferences[notificationRow.key]
-                  ? 'bg-[#1ED760] justify-end'
+                  ? 'bg-[var(--rupyo-success)] justify-end'
                   : 'bg-[var(--rupyo-border-strong)] justify-start'
               }`}
             >
@@ -477,8 +480,8 @@ export const ProfileScreen: React.FC = () => {
       </section>
 
       {/* 5. Privacy & Permissions (DPDP Consent Manager) */}
-      <section className="space-y-2">
-        <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--rupyo-muted)] px-0.5">
+      <section className="space-y-2.5">
+        <h2 className="rupyo-label px-0.5">
           Privacy &amp; Permissions
         </h2>
         <NeoCard className="p-4 space-y-2.5">
@@ -510,7 +513,7 @@ export const ProfileScreen: React.FC = () => {
                     showToast(`${row.title} ${enabled ? 'revoked' : 'granted'}`, enabled ? 'amber' : 'emerald');
                   }}
                   className={`min-w-[48px] min-h-[28px] p-1 rounded-full transition-colors flex items-center shrink-0 ${
-                    enabled ? 'bg-[#1ED760] justify-end' : 'bg-[var(--rupyo-border-strong)] justify-start'
+                    enabled ? 'bg-[var(--rupyo-success)] justify-end' : 'bg-[var(--rupyo-border-strong)] justify-start'
                   }`}
                 >
                   <span className="w-5 h-5 rounded-full bg-white shadow" />
@@ -522,8 +525,8 @@ export const ProfileScreen: React.FC = () => {
       </section>
 
       {/* 6. Preferences (Theme & Language) */}
-      <section className="space-y-2">
-        <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--rupyo-muted)] px-0.5">
+      <section className="space-y-2.5">
+        <h2 className="rupyo-label px-0.5">
           Preferences
         </h2>
         <NeoCard className="p-4 space-y-4">
@@ -562,7 +565,7 @@ export const ProfileScreen: React.FC = () => {
 
           <div className="pt-3 border-t border-[var(--rupyo-border)] space-y-2">
             <div className="flex items-center gap-2">
-              <Globe className="w-4 h-4 text-[var(--rupyo-accent)]" />
+              <Globe className="w-4 h-4 text-[var(--rupyo-text-secondary)]" strokeWidth={1.65} />
               <p className="text-sm font-medium text-[var(--rupyo-text)]">{t(state.language, 'languageLabel')}</p>
             </div>
             <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[var(--rupyo-inset)] border border-[var(--rupyo-border)]">
@@ -594,36 +597,24 @@ export const ProfileScreen: React.FC = () => {
       </section>
 
       {/* 7. Support */}
-      <section className="space-y-2">
-        <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--rupyo-muted)] px-0.5">
+      <section className="space-y-2.5">
+        <h2 className="rupyo-label px-0.5">
           Support
         </h2>
         <NeoCard onClick={() => openRoute({ view: 'support' })} className="p-4 flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <HelpCircle className="w-5 h-5 text-[var(--rupyo-accent)]" />
+            <HelpCircle className="w-5 h-5 text-[var(--rupyo-text-secondary)]" strokeWidth={1.65} />
             <div>
-              <p className="text-sm font-semibold text-[var(--rupyo-text)]">Helpdesk &amp; Grievance Redressal</p>
-              <p className="text-xs text-[var(--rupyo-muted)]">3-tier support desk &amp; escalation officer</p>
+              <p className="text-sm font-semibold text-[var(--rupyo-text)]">Customer Support</p>
+              <p className="text-xs text-[var(--rupyo-muted)]">Support chat &amp; grievance desk</p>
             </div>
           </div>
           <ChevronRight className="w-4 h-4 text-[var(--rupyo-muted)]" />
         </NeoCard>
       </section>
 
-      {/* 8. Account Management (visually distinct) */}
+      {/* 8. Session */}
       <section className="space-y-2.5 pt-1">
-        <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--rupyo-muted)] px-0.5">
-          Account Management
-        </h2>
-        <button
-          type="button"
-          onClick={() => setResetConfirmOpen(true)}
-          className="w-full min-h-[46px] rounded-xl bg-[var(--rupyo-surface)] border border-[var(--rupyo-border-strong)] text-xs font-semibold text-[var(--rupyo-amber)] flex items-center justify-center gap-2 hover:bg-[var(--rupyo-surface-hover)] transition-colors"
-        >
-          <RotateCcw className="w-4 h-4" />
-          <span>Restore Account Baseline</span>
-        </button>
-
         <button
           type="button"
           onClick={() => void signOut()}
@@ -634,59 +625,11 @@ export const ProfileScreen: React.FC = () => {
         </button>
       </section>
 
-      <BottomSheet
+      <MpinFlowSheet
         open={mpinModalOpen}
-        onClose={() => {
-          setNextMpin('');
-          setMpinModalOpen(false);
-        }}
-        title="Update 4-Digit MPIN"
-        subtitle="Applies to all future UPI and BBPS authorizations"
-      >
-        <div className="space-y-4">
-          <PinInput length={4} value={nextMpin} onChange={setNextMpin} masked label="New 4-digit MPIN" />
-          <button
-            type="button"
-            disabled={nextMpin.length !== 4}
-            onClick={async () => {
-              await updateSecurityConfig({ mpin: nextMpin });
-              setNextMpin('');
-              setMpinModalOpen(false);
-              showToast('MPIN updated & salted hash saved', 'emerald');
-            }}
-            className="w-full min-h-[48px] rounded-xl neo-button-volt font-semibold text-sm disabled:opacity-45"
-          >
-            Save New MPIN
-          </button>
-        </div>
-      </BottomSheet>
-
-      <BottomSheet
-        open={resetConfirmOpen}
-        onClose={() => setResetConfirmOpen(false)}
-        title="Restore Baseline Financial Records?"
-        subtitle="Restores initial sample cards, banks, bills, Coins, and transactions in your local SQLite store"
-      >
-        <div className="flex gap-2.5">
-          <button
-            type="button"
-            onClick={() => setResetConfirmOpen(false)}
-            className="flex-1 min-h-[48px] rounded-xl bg-[var(--rupyo-inset)] border border-[var(--rupyo-border)] text-sm font-medium text-[var(--rupyo-text)]"
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setResetConfirmOpen(false);
-              void resetDemoData();
-            }}
-            className="flex-1 min-h-[48px] rounded-xl bg-[#FFB800] text-[#0D0D0D] text-sm font-semibold"
-          >
-            Restore Baseline
-          </button>
-        </div>
-      </BottomSheet>
+        onClose={() => setMpinModalOpen(false)}
+        initialMode={mpinInitialMode}
+      />
 
       <BottomSheet
         open={emailEditOpen}
@@ -730,7 +673,7 @@ export const ProfileScreen: React.FC = () => {
               type="button"
               disabled={emailSaving}
               onClick={() => void handleSaveEmail()}
-              className="flex-1 min-h-[48px] rounded-xl neo-button-volt text-sm font-semibold disabled:opacity-45"
+              className="flex-1 min-h-[48px] rounded-xl btn-primary text-sm font-semibold disabled:opacity-45"
             >
               {emailSaving ? 'Saving...' : 'Save Email'}
             </button>
@@ -802,7 +745,7 @@ export const ProfileScreen: React.FC = () => {
                 type="button"
                 disabled={emailOtpBusy || emailOtp.length !== 6}
                 onClick={() => void handleVerifyEmailOtp()}
-                className="w-full min-h-[48px] rounded-xl neo-button-volt text-sm font-semibold disabled:opacity-45"
+                className="w-full min-h-[48px] rounded-xl btn-primary text-sm font-semibold disabled:opacity-45"
               >
                 {emailOtpBusy ? 'Verifying...' : 'Verify Email'}
               </button>

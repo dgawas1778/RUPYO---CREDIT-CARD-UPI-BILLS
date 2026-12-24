@@ -68,19 +68,19 @@ export const ScoreScreen: React.FC = () => {
   const completedGoalsCount = state.creditBuilder.monthlyChecklist.filter((g) => g.completed).length;
 
   return (
-    <div className="px-4 pt-4 pb-28 space-y-5">
+    <div className="px-5 pt-4 pb-28 space-y-6">
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={goBack}
             aria-label="Back to dashboard"
-            className="min-w-[48px] min-h-[48px] -ml-2 flex items-center justify-center rounded-xl text-[var(--rupyo-text)] hover:bg-[var(--rupyo-surface-hover)]"
+            className="min-w-[44px] min-h-[44px] -ml-2 flex items-center justify-center rounded-xl text-[var(--rupyo-text)] hover:bg-[var(--rupyo-surface-hover)]"
           >
-            <ArrowLeft className="w-5 h-5" />
+            <ArrowLeft className="w-5 h-5" strokeWidth={1.75} />
           </button>
           <div>
-            <h1 className="text-lg font-bold text-[var(--rupyo-text)]">Credit Score Hub</h1>
+            <h1 className="font-editorial text-[24px] text-[var(--rupyo-text)] leading-tight">Credit Score</h1>
             <p className="text-xs text-[var(--rupyo-muted)]">Updated {report.lastUpdated}</p>
           </div>
         </div>
@@ -88,42 +88,45 @@ export const ScoreScreen: React.FC = () => {
         <button
           type="button"
           onClick={() => setPdfPreviewOpen(true)}
-          className="min-h-[44px] px-3 rounded-xl bg-[var(--rupyo-surface)] border border-[var(--rupyo-border)] text-xs font-medium text-[var(--rupyo-text)] flex items-center gap-1.5"
+          className="min-h-[40px] px-3 rounded-xl bg-[var(--rupyo-surface)] border border-[var(--rupyo-border)] text-xs font-medium text-[var(--rupyo-text)] flex items-center gap-1.5 hover:border-[var(--rupyo-border-strong)]"
         >
-          <Download className="w-3.5 h-3.5 text-[var(--rupyo-accent)]" />
+          <Download className="w-3.5 h-3.5 text-[var(--rupyo-muted)]" />
           <span>Report PDF</span>
         </button>
       </div>
 
-      <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-[var(--rupyo-inset)] border border-[var(--rupyo-border)]">
-        {BUREAUS.map((b) => (
-          <button
-            key={b}
-            type="button"
-            onClick={() => setSelectedBureau(b)}
-            className={`min-h-[40px] px-1 rounded-lg text-[11px] font-semibold truncate transition-colors ${
-              state.selectedBureau === b
-                ? 'bg-[var(--rupyo-surface)] text-[var(--rupyo-accent)] shadow-sm'
-                : 'text-[var(--rupyo-muted)]'
-            }`}
-          >
-            {b === 'CRIF High Mark' ? 'CRIF' : b}
-          </button>
-        ))}
+      <div className="grid grid-cols-4 border-b border-[var(--rupyo-border)]">
+        {BUREAUS.map((b) => {
+          const active = state.selectedBureau === b;
+          return (
+            <button
+              key={b}
+              type="button"
+              onClick={() => setSelectedBureau(b)}
+              className={`min-h-[40px] pb-2 text-xs font-medium border-b-2 transition-colors truncate ${
+                active
+                  ? 'border-[var(--rupyo-accent)] text-[var(--rupyo-text)]'
+                  : 'border-transparent text-[var(--rupyo-muted)] hover:text-[var(--rupyo-text)]'
+              }`}
+            >
+              {b === 'CRIF High Mark' ? 'CRIF' : b}
+            </button>
+          );
+        })}
       </div>
 
       <NeoCard className="p-5 space-y-5">
         <div className="flex items-center justify-between gap-4">
           <div className="relative w-32 h-32 shrink-0 flex items-center justify-center">
             <svg className="w-32 h-32 -rotate-90" viewBox="0 0 130 130">
-              <circle cx="65" cy="65" r="56" fill="none" stroke="var(--rupyo-border)" strokeWidth="9" />
+              <circle cx="65" cy="65" r="56" fill="none" stroke="var(--rupyo-border)" strokeWidth="5.5" />
               <circle
                 cx="65"
                 cy="65"
                 r="56"
                 fill="none"
                 stroke={projectedScore >= 750 ? 'var(--rupyo-accent)' : 'var(--rupyo-amber)'}
-                strokeWidth="9"
+                strokeWidth="5.5"
                 strokeLinecap="round"
                 strokeDasharray={circumference}
                 strokeDashoffset={circumference * (1 - progress)}
@@ -131,21 +134,24 @@ export const ScoreScreen: React.FC = () => {
               />
             </svg>
             <div className="absolute inset-0 flex flex-col items-center justify-center">
-              <span className="text-3xl font-bold font-mono-tabular text-[var(--rupyo-text)]">{projectedScore}</span>
-              <span className="text-[11px] text-[var(--rupyo-accent)] font-medium">
-                {delta !== 0 ? `${delta > 0 ? '+' : ''}${delta} Projected` : report.rating}
+              <span className="text-[32px] font-semibold font-mono-tabular text-[var(--rupyo-text)] leading-none">
+                {projectedScore}
+              </span>
+              <span className="text-[11px] text-[var(--rupyo-accent)] font-medium mt-1">
+                {delta !== 0 ? `${delta > 0 ? '+' : ''}${delta} Est.` : report.rating}
               </span>
             </div>
           </div>
 
           <div className="space-y-1.5 flex-1">
-            <p className="text-xs text-[var(--rupyo-muted)]">{report.bureau} Range (300–900)</p>
-            <h2 className="text-base font-bold text-[var(--rupyo-text)]">
+            <p className="rupyo-label">{report.bureau} · 300–900</p>
+            <h2 className="text-[15px] font-semibold text-[var(--rupyo-text)]">
               {projectedScore >= 750 ? '750+ Elite Eligibility' : 'Credit Builder Range'}
             </h2>
             <p className="text-xs text-[var(--rupyo-muted)] leading-relaxed">
-              Simulated demo score: <strong className="text-[var(--rupyo-text)]">{report.score}</strong> · Live
-              utilization: <strong className="text-[var(--rupyo-text)]">{liveUtilizationPct}%</strong>.
+              Simulated demo score <strong className="text-[var(--rupyo-text)] tabular-nums">{report.score}</strong> ·
+              Live utilization{' '}
+              <strong className="text-[var(--rupyo-text)] tabular-nums">{liveUtilizationPct}%</strong>.
             </p>
             <p className="text-[11px] text-[var(--rupyo-muted)]">
               Educational demo data · Not bureau-verified
@@ -153,18 +159,30 @@ export const ScoreScreen: React.FC = () => {
           </div>
         </div>
 
-        <div className="pt-2 border-t border-[var(--rupyo-border)]">
+        <div className="pt-4 border-t border-[var(--rupyo-border)]">
           <div className="flex items-center justify-between text-xs text-[var(--rupyo-muted)] mb-2">
             <span>6-Month Trend</span>
-            <span className="font-mono-tabular text-[var(--rupyo-accent)] font-medium">
+            <span className="font-mono-tabular text-[var(--rupyo-text)] font-medium">
               {history[0].score} → {history[history.length - 1].score}
             </span>
           </div>
           <svg viewBox="0 0 300 96" className="w-full h-24 overflow-visible">
+            {[24, 50, 76].map((gy) => (
+              <line
+                key={gy}
+                x1="14"
+                x2="286"
+                y1={gy}
+                y2={gy}
+                stroke="var(--rupyo-border)"
+                strokeWidth="0.75"
+                strokeDasharray="3 4"
+              />
+            ))}
             <polyline
               fill="none"
               stroke="var(--rupyo-accent)"
-              strokeWidth="2.5"
+              strokeWidth="2"
               strokeLinecap="round"
               strokeLinejoin="round"
               points={svgPoints}
@@ -175,7 +193,7 @@ export const ScoreScreen: React.FC = () => {
               const y = 76 - ((pt.score - minScore) / Math.max(1, maxScore - minScore)) * 56;
               return (
                 <g key={pt.month}>
-                  <circle cx={x} cy={y} r="3.5" fill="var(--rupyo-surface)" stroke="var(--rupyo-accent)" strokeWidth="2" />
+                  <circle cx={x} cy={y} r="3" fill="var(--rupyo-surface)" stroke="var(--rupyo-accent)" strokeWidth="1.75" />
                   <text x={x} y="93" textAnchor="middle" fill="var(--rupyo-muted)" fontSize="10">
                     {pt.month}
                   </text>
@@ -186,28 +204,28 @@ export const ScoreScreen: React.FC = () => {
         </div>
       </NeoCard>
 
-      {/* Score Factors (compact list directly after Score & Trend) */}
+      {/* Score Factors (clean hairline ledger) */}
       <section className="space-y-2.5">
-        <h2 className="text-sm font-semibold text-[var(--rupyo-text)]">Score Factors</h2>
-        <div className="grid grid-cols-1 gap-2">
+        <h2 className="rupyo-label">Score Factors</h2>
+        <div className="divide-y divide-[var(--rupyo-border)] border-y border-[var(--rupyo-border)]">
           {Object.values(report.factors).map((factor) => {
             const statusColor =
               factor.status === 'emerald'
-                ? 'text-[var(--rupyo-accent)]'
+                ? 'text-[var(--rupyo-success)]'
                 : factor.status === 'amber'
                 ? 'text-[var(--rupyo-amber)]'
                 : 'text-[var(--rupyo-crimson)]';
 
             return (
-              <NeoCard key={factor.label} className="p-3.5 flex items-center justify-between gap-3">
+              <div key={factor.label} className="py-3.5 flex items-center justify-between gap-3">
                 <div className="min-w-0">
                   <p className="text-sm font-medium text-[var(--rupyo-text)]">{factor.label}</p>
-                  <p className="text-xs text-[var(--rupyo-muted)]">{factor.impact}</p>
+                  <p className="text-xs text-[var(--rupyo-muted)] mt-0.5">{factor.impact}</p>
                 </div>
                 <span className={`text-sm font-mono-tabular font-semibold shrink-0 ${statusColor}`}>
                   {factor.value}
                 </span>
-              </NeoCard>
+              </div>
             );
           })}
         </div>
@@ -220,7 +238,7 @@ export const ScoreScreen: React.FC = () => {
             <ShieldCheck className="w-4 h-4 text-[var(--rupyo-accent)]" />
             <h2 className="text-sm font-semibold text-[var(--rupyo-text)]">{t(state.language, 'creditBuilder')}</h2>
           </div>
-          <span className="text-xs font-mono-tabular font-medium text-[var(--rupyo-accent)]">
+          <span className="text-xs font-mono-tabular font-medium text-[var(--rupyo-success)]">
             {completedGoalsCount}/{state.creditBuilder.monthlyChecklist.length} done
           </span>
         </div>
@@ -232,16 +250,16 @@ export const ScoreScreen: React.FC = () => {
           automatically from available account and simulated demonstration data.
         </p>
 
-        <div className="space-y-2">
+        <div className="divide-y divide-[var(--rupyo-border)]">
           {state.creditBuilder.monthlyChecklist.map((goal) => (
             <div
               key={goal.id}
-              className="w-full p-3 rounded-xl neo-inset flex items-start gap-3 text-left"
+              className="w-full py-3 flex items-start gap-3 text-left"
             >
               {goal.trackingUnavailable ? (
                 <Circle className="w-4 h-4 text-[var(--rupyo-muted)]/60 shrink-0 mt-0.5" />
               ) : goal.completed ? (
-                <CheckCircle2 className="w-4 h-4 text-[var(--rupyo-accent)] shrink-0 mt-0.5" />
+                <CheckCircle2 className="w-4 h-4 text-[var(--rupyo-success)] shrink-0 mt-0.5" />
               ) : (
                 <Circle className="w-4 h-4 text-[var(--rupyo-muted)] shrink-0 mt-0.5" />
               )}
@@ -266,7 +284,7 @@ export const ScoreScreen: React.FC = () => {
                   goal.trackingUnavailable
                     ? 'text-[var(--rupyo-muted)]'
                     : goal.completed
-                    ? 'text-[var(--rupyo-accent)]'
+                    ? 'text-[var(--rupyo-success)]'
                     : 'text-[var(--rupyo-muted)]'
                 }`}
               >
@@ -327,7 +345,7 @@ export const ScoreScreen: React.FC = () => {
             <p
               className={`text-base font-bold tabular-nums ${
                 delta > 0
-                  ? 'text-[var(--rupyo-accent)]'
+                  ? 'text-[var(--rupyo-success)]'
                   : delta < 0
                   ? 'text-[var(--rupyo-crimson)]'
                   : 'text-[var(--rupyo-muted)]'
@@ -377,7 +395,7 @@ export const ScoreScreen: React.FC = () => {
             aria-label="Estimate applying for new credit card"
             onClick={() => setSimulateNewCard((v) => !v)}
             className={`min-w-[48px] min-h-[28px] p-1 rounded-full transition-colors flex items-center ${
-              simulateNewCard ? 'bg-[#FFB800] justify-end' : 'bg-[var(--rupyo-border-strong)] justify-start'
+              simulateNewCard ? 'bg-[var(--rupyo-amber)] justify-end' : 'bg-[var(--rupyo-border-strong)] justify-start'
             }`}
           >
             <span className="w-5 h-5 rounded-full bg-white shadow" />
@@ -414,7 +432,7 @@ export const ScoreScreen: React.FC = () => {
               setPdfPreviewOpen(false);
               showToast(`Exported ${report.bureau} credit summary`, 'emerald');
             }}
-            className="w-full min-h-[48px] rounded-xl neo-button-volt font-semibold text-sm flex items-center justify-center gap-2"
+            className="w-full btn-primary font-semibold text-sm flex items-center justify-center gap-2"
           >
             <Download className="w-4 h-4" />
             <span>Download Credit Summary</span>

@@ -2,51 +2,59 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @layer base {
-  /* Light Mode — deliberately designed alternative fintech palette */
+  /* Light Mode — Warm porcelain editorial parchment with antique brass accent & deep emerald semantic green */
   :root {
-    --rupyo-backdrop: #EAEFF4;
-    --rupyo-shell: #F5F7FA;
+    --rupyo-backdrop: #EBE8E1;
+    --rupyo-shell: #F7F5F0;
     --rupyo-surface: #FFFFFF;
-    --rupyo-surface-hover: #F1F5F9;
-    --rupyo-inset: #EEF2F6;
-    --rupyo-border: #D5DCE4;
-    --rupyo-border-strong: #BCC6D2;
-    --rupyo-text: #0F172A;
-    --rupyo-text-secondary: #334155;
-    --rupyo-muted: #5B6777;
-    --rupyo-accent: #0A8738;
-    --rupyo-accent-bg: rgba(10, 135, 56, 0.10);
-    --rupyo-accent-glow: rgba(10, 135, 56, 0.18);
-    --rupyo-amber: #B46900;
-    --rupyo-amber-bg: rgba(180, 105, 0, 0.10);
-    --rupyo-crimson: #C92A2A;
-    --rupyo-crimson-bg: rgba(201, 42, 42, 0.08);
-    --rupyo-nav-bg: rgba(255, 255, 255, 0.96);
-    --rupyo-card-shadow: 0 1px 3px rgba(15, 23, 42, 0.05), 0 4px 12px rgba(15, 23, 42, 0.04);
+    --rupyo-surface-hover: #F1EFE9;
+    --rupyo-inset: #EFECE4;
+    --rupyo-border: #E2DDD2;
+    --rupyo-border-strong: #CBC4B5;
+    --rupyo-text: #171614;
+    --rupyo-text-secondary: #47433D;
+    --rupyo-muted: #6B665D;
+    --rupyo-accent: #8C7238;
+    --rupyo-accent-fill: #D6C28A;
+    --rupyo-accent-ink: #171614;
+    --rupyo-accent-bg: rgba(140, 114, 56, 0.09);
+    --rupyo-accent-glow: rgba(214, 194, 138, 0.24);
+    --rupyo-success: #167C4B;
+    --rupyo-success-bg: rgba(22, 124, 75, 0.09);
+    --rupyo-amber: #9F6B11;
+    --rupyo-amber-bg: rgba(159, 107, 17, 0.10);
+    --rupyo-crimson: #C23B3B;
+    --rupyo-crimson-bg: rgba(194, 59, 59, 0.09);
+    --rupyo-nav-bg: rgba(247, 245, 240, 0.94);
+    --rupyo-card-shadow: 0 1px 2px rgba(23, 22, 20, 0.04), 0 6px 18px rgba(23, 22, 20, 0.03);
     --rupyo-inset-shadow: none;
   }
 
-  /* Dark Mode — RUPYO primary near-black canvas with restrained neon green */
+  /* Dark Mode — Matte obsidian editorial canvas with restrained champagne gold & crisp semantic colors */
   .dark {
-    --rupyo-backdrop: #070709;
-    --rupyo-shell: #0D0D0F;
-    --rupyo-surface: #16161A;
-    --rupyo-surface-hover: #1E1E24;
-    --rupyo-inset: #111114;
-    --rupyo-border: #26262C;
-    --rupyo-border-strong: #34343D;
-    --rupyo-text: #F5F5F7;
-    --rupyo-text-secondary: #D1D5DB;
-    --rupyo-muted: #9CA3AF;
-    --rupyo-accent: #7BFF00;
-    --rupyo-accent-bg: rgba(123, 255, 0, 0.10);
-    --rupyo-accent-glow: rgba(123, 255, 0, 0.22);
-    --rupyo-amber: #FFB800;
-    --rupyo-amber-bg: rgba(255, 184, 0, 0.12);
-    --rupyo-crimson: #FF4D45;
-    --rupyo-crimson-bg: rgba(255, 77, 69, 0.12);
-    --rupyo-nav-bg: rgba(13, 13, 15, 0.95);
-    --rupyo-card-shadow: 0 2px 10px rgba(0, 0, 0, 0.28);
+    --rupyo-backdrop: #090909;
+    --rupyo-shell: #101010;
+    --rupyo-surface: #191919;
+    --rupyo-surface-hover: #222222;
+    --rupyo-inset: #141414;
+    --rupyo-border: #2C2C2C;
+    --rupyo-border-strong: #3A3A3A;
+    --rupyo-text: #F5F3EF;
+    --rupyo-text-secondary: #C9C5BD;
+    --rupyo-muted: #929292;
+    --rupyo-accent: #D6C28A;
+    --rupyo-accent-fill: #D6C28A;
+    --rupyo-accent-ink: #14120D;
+    --rupyo-accent-bg: rgba(214, 194, 138, 0.10);
+    --rupyo-accent-glow: rgba(214, 194, 138, 0.18);
+    --rupyo-success: #39C982;
+    --rupyo-success-bg: rgba(57, 201, 130, 0.10);
+    --rupyo-amber: #E5B85C;
+    --rupyo-amber-bg: rgba(229, 184, 92, 0.11);
+    --rupyo-crimson: #E66B6B;
+    --rupyo-crimson-bg: rgba(230, 107, 107, 0.11);
+    --rupyo-nav-bg: rgba(16, 16, 16, 0.94);
+    --rupyo-card-shadow: 0 2px 12px rgba(0, 0, 0, 0.30);
     --rupyo-inset-shadow: none;
   }
 
@@ -69,15 +77,28 @@
     text-wrap: balance;
   }
 
+  /* Selective editorial serif display class for headings, greetings, and campaign moments */
+  .font-editorial {
+    font-family: 'DM Serif Display', Georgia, 'Times New Roman', serif;
+    letter-spacing: -0.012em;
+    font-weight: 400;
+    text-wrap: balance;
+  }
+
   /* Tabular numerals in Inter for aligned financial values */
   .font-mono-tabular,
   .tabular-nums {
     font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
     font-variant-numeric: tabular-nums;
   }
+
+  select option {
+    background-color: var(--rupyo-surface);
+    color: var(--rupyo-text);
+  }
 }
 
-/* Standard Card Surfaces (14-16px radius, hairline border, minimal shadow) */
+/* Standard Editorial Card Surfaces (hairline border, quiet depth, zero glow) */
 .neo-card {
   background-color: var(--rupyo-surface);
   border: 1px solid var(--rupyo-border);
@@ -89,24 +110,36 @@
   border: 1px solid var(--rupyo-border);
 }
 
-/* Standard Button Tier 1 — Primary (Neon green accent, dark readable text) */
+/* Subtle metallic sheen overlay for credit card surfaces */
+.card-metal-sheen {
+  background-image: linear-gradient(
+    125deg,
+    rgba(255, 255, 255, 0.08) 0%,
+    rgba(255, 255, 255, 0.02) 38%,
+    rgba(0, 0, 0, 0.06) 65%,
+    rgba(214, 194, 138, 0.06) 100%
+  );
+}
+
+/* Standard Button Tier 1 — Primary (Restrained satin champagne fill, dark crisp ink) */
 .btn-primary,
 .neo-button-emerald,
 .neo-button-volt {
-  background: linear-gradient(135deg, #9BF500 0%, #1ED760 100%);
-  color: #06180C;
+  background: linear-gradient(135deg, #E2D1A1 0%, var(--rupyo-accent-fill) 55%, #C8B276 100%);
+  color: var(--rupyo-accent-ink);
   font-weight: 600;
   font-size: 0.875rem;
   min-height: 48px;
   border-radius: 12px;
-  box-shadow: 0 2px 10px rgba(30, 215, 96, 0.18);
-  transition: transform 140ms ease, opacity 140ms ease, filter 140ms ease;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.16);
+  transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1), opacity 150ms ease, filter 150ms ease;
 }
 
 .btn-primary:hover:not(:disabled),
 .neo-button-emerald:hover:not(:disabled),
 .neo-button-volt:hover:not(:disabled) {
-  filter: brightness(1.04);
+  filter: brightness(1.03);
 }
 
 .btn-primary:active:not(:disabled),
@@ -115,7 +148,7 @@
   transform: scale(0.985);
 }
 
-/* Standard Button Tier 2 — Secondary (Surface background, subtle border) */
+/* Standard Button Tier 2 — Secondary (Neutral matte surface, hairline border) */
 .btn-secondary,
 .neo-button-primary {
   background-color: var(--rupyo-surface);
@@ -123,9 +156,9 @@
   border: 1px solid var(--rupyo-border-strong);
   font-weight: 500;
   font-size: 0.875rem;
-  min-height: 46px;
+  min-height: 48px;
   border-radius: 12px;
-  transition: background-color 140ms ease, transform 140ms ease;
+  transition: background-color 150ms ease, border-color 150ms ease, transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .btn-secondary:hover:not(:disabled),
@@ -133,7 +166,12 @@
   background-color: var(--rupyo-surface-hover);
 }
 
-/* Standard Button Tier 3 — Tertiary (Text-only minimal action) */
+.btn-secondary:active:not(:disabled),
+.neo-button-primary:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+/* Standard Button Tier 3 — Tertiary (Quiet text-only minimal action) */
 .btn-tertiary {
   background: transparent;
   color: var(--rupyo-muted);
@@ -146,7 +184,7 @@
   color: var(--rupyo-text);
 }
 
-/* Standardized Input Field — placed in @layer components so Tailwind utilities (e.g., w-[78px], px-2.5) override cleanly */
+/* Standardized Input & Native Select — placed in @layer components so Tailwind utilities override cleanly */
 @layer components {
   .rupyo-input {
     width: 100%;
@@ -157,7 +195,7 @@
     border: 1px solid var(--rupyo-border);
     color: var(--rupyo-text);
     font-size: 0.875rem;
-    transition: border-color 140ms ease, box-shadow 140ms ease;
+    transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
   }
 
   .rupyo-input::placeholder {
@@ -169,16 +207,25 @@
     border-color: var(--rupyo-accent);
     box-shadow: 0 0 0 2px var(--rupyo-accent-bg);
   }
+
+  .rupyo-label {
+    font-size: 0.6875rem;
+    font-weight: 500;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--rupyo-muted);
+  }
 }
 
+.champagne-gradient-text,
 .volt-gradient-text {
-  background: linear-gradient(135deg, #A3FF00 0%, #1ED760 100%);
+  background: linear-gradient(135deg, #EADAB0 0%, #D6C28A 55%, #B89F5E 100%);
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
 }
 
-/* Shimmer loading skeleton */
+/* Warm neutral shimmer loading skeleton */
 @keyframes rupyo-shimmer {
   0% {
     background-position: -200% 0;
@@ -191,29 +238,29 @@
 .skeleton-shimmer {
   background: linear-gradient(90deg, var(--rupyo-inset) 25%, var(--rupyo-border) 50%, var(--rupyo-inset) 75%);
   background-size: 200% 100%;
-  animation: rupyo-shimmer 1.3s ease-in-out infinite;
+  animation: rupyo-shimmer 1.4s ease-in-out infinite;
 }
 
 /* QR scanner sweep (compositor-only) */
 @keyframes rupyo-scanline {
   0% {
     transform: translateY(0);
-    opacity: 0.3;
+    opacity: 0.25;
   }
   15% {
-    opacity: 1;
+    opacity: 0.95;
   }
   85% {
-    opacity: 1;
+    opacity: 0.95;
   }
   100% {
     transform: translateY(196px);
-    opacity: 0.3;
+    opacity: 0.25;
   }
 }
 
 .qr-scanline {
-  animation: rupyo-scanline 2.1s ease-in-out infinite alternate;
+  animation: rupyo-scanline 2.2s ease-in-out infinite alternate;
   will-change: transform;
 }
 

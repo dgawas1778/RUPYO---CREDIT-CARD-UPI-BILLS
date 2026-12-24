@@ -1,5 +1,6 @@
 import type Database from 'better-sqlite3';
 import { paiseToRupeesNumber, storedRupeesToPaise } from '../shared/paymentValidation.ts';
+import { decryptSensitive } from './crypto.ts';
 import {
   calculateDueStatus,
   computeCashbackOptimiser,
@@ -7,6 +8,7 @@ import {
   computeSubscriptionWatchdog,
   getTodayIsoDate,
 } from './finance.ts';
+import { isDemoModeEnabled } from './otpService.ts';
 
 export function buildClientState(db: Database.Database, userId: string) {
   const user = db.prepare(`SELECT * FROM users WHERE id = ?`).get(userId) as {
@@ -81,6 +83,8 @@ export function buildClientState(db: Database.Database, userId: string) {
     gradient_class: string;
     accent_hex: string;
     recent_spends_json: string;
+    full_number_encrypted: string;
+    cvv_encrypted: string;
   }>;
 
   const utilityRows = db
@@ -203,6 +207,7 @@ export function buildClientState(db: Database.Database, userId: string) {
   return {
     themeMode: user.theme_mode,
     language: user.preferred_language,
+    demoVaultActive: isDemoModeEnabled() && user.mobile === '9820451930',
     authState: {
       isAuthenticated: true,
       onboardingStep: 'SCR-05C',
@@ -364,6 +369,15 @@ export function buildClientState(db: Database.Database, userId: string) {
         internationalEnabled: Boolean(c.international_enabled),
         gradientClass: c.gradient_class,
         accentHex: c.accent_hex,
+        hasStoredCredentials: (() => {
+          try {
+            const rawNum = decryptSensitive(c.full_number_encrypted);
+            const rawCvv = decryptSensitive(c.cvv_encrypted);
+            return Boolean(rawCvv && rawNum && !rawNum.startsWith('MASKED-'));
+          } catch {
+            return false;
+          }
+        })(),
         recentSpends: JSON.parse(c.recent_spends_json),
       };
     }),

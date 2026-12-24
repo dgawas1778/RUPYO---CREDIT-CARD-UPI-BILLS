@@ -8,15 +8,15 @@ export const Snackbar: React.FC = () => {
 
   const toneStyles = {
     emerald: {
-      border: 'border-[var(--rupyo-accent)]/40',
-      icon: <CheckCircle2 className="w-4 h-4 text-[var(--rupyo-accent)] shrink-0" />,
+      border: 'border-[var(--rupyo-success)]/35',
+      icon: <CheckCircle2 className="w-4 h-4 text-[var(--rupyo-success)] shrink-0" />,
     },
     amber: {
-      border: 'border-[var(--rupyo-amber)]/40',
+      border: 'border-[var(--rupyo-amber)]/35',
       icon: <Info className="w-4 h-4 text-[var(--rupyo-amber)] shrink-0" />,
     },
     crimson: {
-      border: 'border-[var(--rupyo-crimson)]/40',
+      border: 'border-[var(--rupyo-crimson)]/35',
       icon: <AlertCircle className="w-4 h-4 text-[var(--rupyo-crimson)] shrink-0" />,
     },
   };
@@ -26,11 +26,11 @@ export const Snackbar: React.FC = () => {
       {toast && (
         <motion.div
           key={toast.id}
-          initial={{ opacity: 0, y: 16 }}
+          initial={{ opacity: 0, y: 14 }}
           animate={{ opacity: 1, y: 0 }}
-          exit={{ opacity: 0, y: 16 }}
-          transition={{ duration: 0.18 }}
-          className="fixed bottom-24 left-1/2 -translate-x-1/2 z-[70] w-[calc(100%-32px)] max-w-[398px] md:max-w-[436px] lg:max-w-[398px]"
+          exit={{ opacity: 0, y: 14 }}
+          transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+          className="fixed bottom-24 left-1/2 -translate-x-1/2 z-[70] w-[calc(100%-32px)] max-w-[398px] md:max-w-[448px] lg:max-w-[398px]"
           role="status"
           aria-live="polite"
         >

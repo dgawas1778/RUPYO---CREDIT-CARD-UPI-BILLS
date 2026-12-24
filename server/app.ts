@@ -47,6 +47,14 @@ import {
 import { isRedisConfigured, isServerlessRuntime } from './redisClient.ts';
 import { generateRyoAiResponse } from './ryoAiService.ts';
 import { buildClientState } from './stateSerializer.ts';
+import { validateDemoCardSubmission } from '../shared/cardCatalog.ts';
+import { redactSensitiveText } from '../shared/sensitiveRedaction.ts';
+import {
+  generateSupportReply,
+  SUPPORT_ESCALATION_PROMPT,
+  SUPPORT_WELCOME_MESSAGE,
+  type SupportMessageRecord,
+} from './supportAiService.ts';
 
 interface AuthedRequest extends Request {
   userId?: string;
@@ -55,6 +63,82 @@ interface AuthedRequest extends Request {
 }
 
 const SESSION_TTL_MS = 1000 * 60 * 60 * 12; // 12 hours
+const MPIN_MAX_ATTEMPTS = 5;
+const MPIN_LOCKOUT_MS = 15 * 60 * 1000; // 15 minutes
+const MPIN_CHANGE_TICKET_TTL_MS = 10 * 60 * 1000; // 10 minutes
+const DEMO_VAULT_MOBILE = '9820451930';
+
+function isDemoVaultAccount(mobile: string): boolean {
+  return isDemoModeEnabled() && mobile === DEMO_VAULT_MOBILE;
+}
+
+function verifyUserMpinWithLockout(
+  db: Database.Database,
+  userId: string,
+  mpin: string,
+  options: { allowDemoVaultPin?: boolean } = {}
+): { ok: boolean; statusCode: number; error?: string; demoVaultAuthorized?: boolean } {
+  if (!/^\d{4}$/.test(mpin)) {
+    return { ok: false, statusCode: 400, error: 'Enter a 4-digit numeric MPIN.' };
+  }
+  const user = db
+    .prepare(`SELECT id, mobile, mpin_hash, mpin_failed_attempts, mpin_locked_until FROM users WHERE id = ?`)
+    .get(userId) as
+    | {
+        id: string;
+        mobile: string;
+        mpin_hash: string;
+        mpin_failed_attempts: number;
+        mpin_locked_until: number | null;
+      }
+    | undefined;
+
+  if (!user) {
+    return { ok: false, statusCode: 404, error: 'Account not found.' };
+  }
+
+  const now = Date.now();
+  if (user.mpin_locked_until && user.mpin_locked_until > now) {
+    const minsLeft = Math.max(1, Math.ceil((user.mpin_locked_until - now) / 60_000));
+    return {
+      ok: false,
+      statusCode: 429,
+      error: `MPIN locked after ${MPIN_MAX_ATTEMPTS} failed attempts. Try again in ${minsLeft} min or use Forgot MPIN.`,
+    };
+  }
+
+  const demoVaultPinMatch = Boolean(options.allowDemoVaultPin && isDemoVaultAccount(user.mobile) && mpin === '0000');
+  const hashMatch = verifyMpinHash(mpin, user.mpin_hash);
+
+  if (demoVaultPinMatch || hashMatch) {
+    if (user.mpin_failed_attempts > 0 || user.mpin_locked_until) {
+      db.prepare(`UPDATE users SET mpin_failed_attempts = 0, mpin_locked_until = NULL WHERE id = ?`).run(user.id);
+    }
+    return { ok: true, statusCode: 200, demoVaultAuthorized: demoVaultPinMatch && !hashMatch };
+  }
+
+  const nextAttempts = (user.mpin_failed_attempts || 0) + 1;
+  if (nextAttempts >= MPIN_MAX_ATTEMPTS) {
+    db.prepare(`UPDATE users SET mpin_failed_attempts = ?, mpin_locked_until = ? WHERE id = ?`).run(
+      nextAttempts,
+      now + MPIN_LOCKOUT_MS,
+      user.id
+    );
+    return {
+      ok: false,
+      statusCode: 429,
+      error: `MPIN locked for 15 minutes after ${MPIN_MAX_ATTEMPTS} failed attempts. Use Forgot MPIN to reset.`,
+    };
+  }
+
+  db.prepare(`UPDATE users SET mpin_failed_attempts = ? WHERE id = ?`).run(nextAttempts, user.id);
+  const remaining = MPIN_MAX_ATTEMPTS - nextAttempts;
+  return {
+    ok: false,
+    statusCode: 401,
+    error: `Incorrect MPIN. ${remaining} attempt${remaining === 1 ? '' : 's'} remaining.`,
+  };
+}
 
 // Best-effort per-instance rate limiter for auth & sensitive routes
 const rateBuckets = new Map<string, { count: number; resetAt: number }>();
@@ -185,10 +269,19 @@ export function createApiApp() {
   // ============================================================================
   // AUTH & OTP ROUTES
   // ============================================================================
+  const ALLOWED_OTP_PURPOSES: OtpPurpose[] = [
+    'login',
+    'signup',
+    'card_control',
+    'mpin_change',
+    'mpin_reset',
+    'card_remove',
+  ];
+
   app.post('/api/auth/otp/send', rateLimit(25, 60_000), async (req: AuthedRequest, res) => {
     const mobile = String(req.body?.mobile || '').replace(/\D/g, '');
     const purpose = (req.body?.purpose || 'login') as OtpPurpose;
-    if (!['login', 'signup', 'card_control'].includes(purpose)) {
+    if (!ALLOWED_OTP_PURPOSES.includes(purpose)) {
       res.status(400).json({ error: 'Invalid OTP purpose' });
       return;
     }
@@ -208,7 +301,7 @@ export function createApiApp() {
     const purpose = (req.body?.purpose || 'login') as OtpPurpose;
     const otp = String(req.body?.otp || '').trim();
 
-    if (!['login', 'signup', 'card_control'].includes(purpose)) {
+    if (!ALLOWED_OTP_PURPOSES.includes(purpose)) {
       res.status(400).json({ verified: false, message: 'Invalid OTP purpose.' });
       return;
     }
@@ -242,12 +335,15 @@ export function createApiApp() {
     const mobile = String(req.body?.mobile || '').replace(/\D/g, '');
     const mpin = String(req.body?.mpin || '');
 
-    const user = db.prepare(`SELECT id, mpin_hash FROM users WHERE mobile = ?`).get(mobile) as
-      | { id: string; mpin_hash: string }
-      | undefined;
-
-    if (!user || !verifyMpinHash(mpin, user.mpin_hash)) {
+    const user = db.prepare(`SELECT id FROM users WHERE mobile = ?`).get(mobile) as { id: string } | undefined;
+    if (!user) {
       res.status(401).json({ error: 'Incorrect MPIN or unregistered mobile number.' });
+      return;
+    }
+
+    const check = verifyUserMpinWithLockout(db, user.id, mpin, { allowDemoVaultPin: false });
+    if (!check.ok) {
+      res.status(check.statusCode).json({ error: check.error || 'Incorrect MPIN.' });
       return;
     }
 
@@ -351,15 +447,185 @@ export function createApiApp() {
   app.post('/api/auth/verify-mpin', authMiddleware, (req: AuthedRequest, res) => {
     const db = req.db || getDb();
     const mpin = String(req.body?.mpin || '');
-    const user = db.prepare(`SELECT mpin_hash FROM users WHERE id = ?`).get(req.userId) as
-      | { mpin_hash: string }
-      | undefined;
-    const valid = Boolean(user && verifyMpinHash(mpin, user.mpin_hash));
-    if (!valid) {
-      res.status(401).json({ verified: false, error: 'Incorrect 4-digit MPIN.' });
+    const check = verifyUserMpinWithLockout(db, req.userId!, mpin, { allowDemoVaultPin: true });
+    if (!check.ok) {
+      res.status(check.statusCode).json({ verified: false, error: check.error || 'Incorrect 4-digit MPIN.' });
       return;
     }
-    res.json({ verified: true });
+    res.json({ verified: true, demoVaultAuthorized: Boolean(check.demoVaultAuthorized) });
+  });
+
+  // ============================================================================
+  // MPIN MANAGEMENT: VERIFIED CHANGE & OTP-GATED RECOVERY
+  // ============================================================================
+  app.post('/api/auth/mpin/change/verify-current', authMiddleware, rateLimit(15, 60_000), (req: AuthedRequest, res) => {
+    const db = req.db || getDb();
+    const currentMpin = String(req.body?.currentMpin || '');
+    const check = verifyUserMpinWithLockout(db, req.userId!, currentMpin, { allowDemoVaultPin: false });
+    if (!check.ok) {
+      res.status(check.statusCode).json({ verified: false, error: check.error || 'Incorrect current MPIN.' });
+      return;
+    }
+
+    const now = Date.now();
+    // Invalidate any prior unused ticket for this user
+    db.prepare(`UPDATE mpin_change_tickets SET used = 1 WHERE user_id = ? AND used = 0`).run(req.userId);
+    const ticketId = `mpct_${crypto.randomUUID()}`;
+    db.prepare(
+      `INSERT INTO mpin_change_tickets (id, user_id, expires_at, used, created_at) VALUES (?, ?, ?, 0, ?)`
+    ).run(ticketId, req.userId, now + MPIN_CHANGE_TICKET_TTL_MS, now);
+
+    res.json({ verified: true, changeTicket: ticketId, expiresInSeconds: Math.floor(MPIN_CHANGE_TICKET_TTL_MS / 1000) });
+  });
+
+  app.post('/api/auth/mpin/change/complete', authMiddleware, rateLimit(15, 60_000), async (req: AuthedRequest, res) => {
+    const db = req.db || getDb();
+    const userId = req.userId!;
+    const changeTicket = String(req.body?.changeTicket || '').trim();
+    const newMpin = String(req.body?.newMpin || '').trim();
+    const confirmMpin = String(req.body?.confirmMpin || '').trim();
+    const otpSessionId = String(req.body?.otpSessionId || '').trim();
+    const otp = String(req.body?.otp || '').replace(/\D/g, '');
+
+    if (!/^\d{4}$/.test(newMpin)) {
+      res.status(400).json({ error: 'New MPIN must be 4 digits.' });
+      return;
+    }
+    if (newMpin !== confirmMpin) {
+      res.status(400).json({ error: 'New MPIN and confirmation do not match.' });
+      return;
+    }
+
+    const ticket = db
+      .prepare(`SELECT id, user_id, expires_at, used FROM mpin_change_tickets WHERE id = ?`)
+      .get(changeTicket) as { id: string; user_id: string; expires_at: number; used: number } | undefined;
+
+    if (!ticket || ticket.user_id !== userId || ticket.used || Date.now() > ticket.expires_at) {
+      res.status(403).json({ error: 'Current MPIN verification expired. Please restart Change MPIN.' });
+      return;
+    }
+
+    const user = db.prepare(`SELECT mobile, mpin_hash FROM users WHERE id = ?`).get(userId) as
+      | { mobile: string; mpin_hash: string }
+      | undefined;
+    if (!user) {
+      res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
+
+    if (verifyMpinHash(newMpin, user.mpin_hash)) {
+      res.status(400).json({ error: 'Choose a new MPIN different from your current MPIN.' });
+      return;
+    }
+
+    const otpCheck = await verifyOtpSession(
+      { otpSessionId, mobile: user.mobile, purpose: 'mpin_change', otp },
+      db
+    );
+    if (!otpCheck.verified) {
+      res.status(otpCheck.statusCode || 400).json({ error: otpCheck.message });
+      return;
+    }
+
+    db.transaction(() => {
+      db.prepare(`UPDATE mpin_change_tickets SET used = 1 WHERE id = ?`).run(ticket.id);
+      db.prepare(
+        `UPDATE users SET mpin_hash = ?, mpin_failed_attempts = 0, mpin_locked_until = NULL WHERE id = ?`
+      ).run(hashMpin(newMpin), userId);
+    })();
+
+    res.json({
+      ok: true,
+      message: 'Your MPIN has been updated successfully.',
+      state: buildClientState(db, userId),
+    });
+  });
+
+  app.post('/api/auth/mpin/forgot/complete', rateLimit(15, 60_000), async (req: AuthedRequest, res) => {
+    const db = req.db || getDb();
+    const newMpin = String(req.body?.newMpin || '').trim();
+    const confirmMpin = String(req.body?.confirmMpin || '').trim();
+    const otpSessionId = String(req.body?.otpSessionId || '').trim();
+    const otp = String(req.body?.otp || '').replace(/\D/g, '');
+
+    if (!/^\d{4}$/.test(newMpin)) {
+      res.status(400).json({ error: 'New MPIN must be 4 digits.' });
+      return;
+    }
+    if (newMpin !== confirmMpin) {
+      res.status(400).json({ error: 'New MPIN and confirmation do not match.' });
+      return;
+    }
+
+    // Check optional bearer auth so in-app Forgot MPIN keeps current session active
+    let authedUserId: string | undefined;
+    let currentSessionId: string | undefined;
+    const authHeader = req.get('authorization') || '';
+    if (authHeader.startsWith('Bearer ')) {
+      const rawToken = authHeader.slice(7).trim();
+      if (rawToken) {
+        const tokenHash = hashSessionToken(rawToken);
+        const sess = db
+          .prepare(`SELECT id, user_id, expires_at, revoked FROM auth_sessions WHERE token_hash = ?`)
+          .get(tokenHash) as { id: string; user_id: string; expires_at: number; revoked: number } | undefined;
+        if (sess && !sess.revoked && Date.now() <= sess.expires_at) {
+          authedUserId = sess.user_id;
+          currentSessionId = sess.id;
+        }
+      }
+    }
+
+    let targetUser: { id: string; mobile: string } | undefined;
+    if (authedUserId) {
+      targetUser = db.prepare(`SELECT id, mobile FROM users WHERE id = ?`).get(authedUserId) as
+        | { id: string; mobile: string }
+        | undefined;
+    } else {
+      const mobile = String(req.body?.mobile || '').replace(/\D/g, '');
+      if (!/^[6-9]\d{9}$/.test(mobile)) {
+        res.status(400).json({ error: 'Enter a valid 10-digit registered mobile number.' });
+        return;
+      }
+      targetUser = db.prepare(`SELECT id, mobile FROM users WHERE mobile = ?`).get(mobile) as
+        | { id: string; mobile: string }
+        | undefined;
+    }
+
+    if (!targetUser) {
+      res.status(404).json({ error: 'No account found for this mobile number.' });
+      return;
+    }
+
+    const otpCheck = await verifyOtpSession(
+      { otpSessionId, mobile: targetUser.mobile, purpose: 'mpin_reset', otp },
+      db
+    );
+    if (!otpCheck.verified) {
+      res.status(otpCheck.statusCode || 400).json({ error: otpCheck.message });
+      return;
+    }
+
+    db.transaction(() => {
+      db.prepare(
+        `UPDATE users SET mpin_hash = ?, mpin_failed_attempts = 0, mpin_locked_until = NULL WHERE id = ?`
+      ).run(hashMpin(newMpin), targetUser!.id);
+      if (currentSessionId) {
+        db.prepare(`UPDATE auth_sessions SET revoked = 1 WHERE user_id = ? AND id != ?`).run(
+          targetUser!.id,
+          currentSessionId
+        );
+      } else {
+        db.prepare(`UPDATE auth_sessions SET revoked = 1 WHERE user_id = ?`).run(targetUser!.id);
+      }
+    })();
+
+    const freshToken = authedUserId ? undefined : createAuthSession(db, targetUser.id, req);
+    res.json({
+      ok: true,
+      message: 'Your MPIN has been updated successfully.',
+      ...(freshToken ? { token: freshToken } : {}),
+      state: buildClientState(db, targetUser.id),
+    });
   });
 
   // WebAuthn registration & biometric assertion verification endpoints
@@ -423,7 +689,13 @@ export function createApiApp() {
 
   app.patch('/api/preferences', authMiddleware, (req: AuthedRequest, res) => {
     const db = req.db || getDb();
-    const { themeMode, language, consentPreferences, mpin, biometricEnabled } = req.body || {};
+    const { themeMode, language, consentPreferences, biometricEnabled, mpin } = req.body || {};
+    if (mpin !== undefined) {
+      res.status(400).json({
+        error: 'Direct MPIN updates are disabled. Use Change MPIN or Forgot MPIN with verification.',
+      });
+      return;
+    }
     if (themeMode === 'dark' || themeMode === 'light') {
       db.prepare(`UPDATE users SET theme_mode = ? WHERE id = ?`).run(themeMode, req.userId);
     }
@@ -435,9 +707,6 @@ export function createApiApp() {
     }
     if (typeof biometricEnabled === 'boolean') {
       db.prepare(`UPDATE users SET biometric_enabled = ? WHERE id = ?`).run(biometricEnabled ? 1 : 0, req.userId);
-    }
-    if (typeof mpin === 'string' && /^\d{4}$/.test(mpin)) {
-      db.prepare(`UPDATE users SET mpin_hash = ? WHERE id = ?`).run(hashMpin(mpin), req.userId);
     }
     res.json({ state: buildClientState(db, req.userId!) });
   });
@@ -494,6 +763,12 @@ export function createApiApp() {
 
     const fullNumber = decryptSensitive(card.full_number_encrypted);
     const cvv = decryptSensitive(card.cvv_encrypted);
+    if (!cvv || fullNumber.startsWith('MASKED-')) {
+      res.status(403).json({
+        error: 'Card credentials are not stored for added cards. Only the masked last 4 digits are kept.',
+      });
+      return;
+    }
     res.json({
       cardId: card.id,
       formattedNumber: formatReadableCardNumber(fullNumber),
@@ -502,6 +777,240 @@ export function createApiApp() {
       holderName: card.holder_name,
       network: card.network,
       syntheticNotice: 'Synthetic card credentials generated for safe testing — not valid on live card networks.',
+    });
+  });
+
+  // Add a controlled sample test card (never requests or stores CVV or full PAN)
+  app.post('/api/cards', authMiddleware, rateLimit(20, 60_000), (req: AuthedRequest, res) => {
+    const db = req.db || getDb();
+    const userId = req.userId!;
+    const validation = validateDemoCardSubmission({
+      issuer: String(req.body?.issuer || ''),
+      cardholderName: String(req.body?.cardholderName || ''),
+      cardNumber: String(req.body?.cardNumber || ''),
+      expiryMonth: req.body?.expiryMonth,
+      expiryYear: req.body?.expiryYear,
+      network: String(req.body?.network || ''),
+    });
+
+    if (!validation.valid || !validation.catalogEntry || !validation.sanitized) {
+      res.status(400).json({ error: validation.error || 'Invalid card details.', errorCode: validation.errorCode });
+      return;
+    }
+
+    const { catalogEntry, sanitized } = validation;
+    const duplicate = db
+      .prepare(`SELECT id FROM credit_cards WHERE user_id = ? AND bank_name = ? AND last_four = ?`)
+      .get(userId, sanitized.issuer, sanitized.lastFour) as { id: string } | undefined;
+
+    if (duplicate) {
+      res.status(409).json({
+        error: `${sanitized.issuer} card ending •••• ${sanitized.lastFour} is already linked.`,
+      });
+      return;
+    }
+
+    const newCardId = `${userId}-card-${crypto.randomUUID().slice(0, 8)}`;
+    const dueDate = addDaysIso(getTodayIsoDate(), 12);
+    const mm = String(sanitized.expiryMonth).padStart(2, '0');
+    const yy = String(sanitized.expiryYear).slice(-2);
+
+    db.prepare(
+      `INSERT INTO credit_cards (
+        id, user_id, bank_name, card_name, network, last_four,
+        full_number_encrypted, cvv_encrypted, expiry_month, expiry_year,
+        holder_name, credit_limit, current_due, min_due, due_date,
+        autopay_enabled, card_frozen, international_enabled, gradient_class, accent_hex, recent_spends_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, 0, 0, 1, ?, '#D6C28A', '[]')`
+    ).run(
+      newCardId,
+      userId,
+      sanitized.issuer,
+      catalogEntry.cardName,
+      sanitized.network,
+      sanitized.lastFour,
+      encryptSensitive(`MASKED-${sanitized.lastFour}`),
+      encryptSensitive(''),
+      mm,
+      yy,
+      sanitized.cardholderName.toUpperCase(),
+      catalogEntry.creditLimit,
+      dueDate,
+      'from-[#1C1A16] via-[#141310] to-[#0E0D0B]'
+    );
+
+    res.status(201).json({
+      ok: true,
+      cardId: newCardId,
+      message: `${sanitized.issuer} ${catalogEntry.cardName} (•••• ${sanitized.lastFour}) added.`,
+      state: buildClientState(db, userId),
+    });
+  });
+
+  app.get('/api/cards/:cardId/removal-check', authMiddleware, (req: AuthedRequest, res) => {
+    const db = req.db || getDb();
+    const userId = req.userId!;
+    const card = db
+      .prepare(`SELECT id, bank_name, card_name, last_four, current_due FROM credit_cards WHERE id = ? AND user_id = ?`)
+      .get(req.params.cardId, userId) as
+      | { id: string; bank_name: string; card_name: string; last_four: string; current_due: number }
+      | undefined;
+
+    if (!card) {
+      res.status(404).json({ error: 'Card not found.' });
+      return;
+    }
+
+    const pendingTxns = db
+      .prepare(
+        `SELECT id, title, amount, reference_id, timestamp
+         FROM transactions
+         WHERE user_id = ? AND status = 'Pending' AND (card_id = ? OR subtitle LIKE ?)`
+      )
+      .all(userId, card.id, `%${card.last_four}%`) as Array<{
+      id: string;
+      title: string;
+      amount: number;
+      reference_id: string;
+      timestamp: string;
+    }>;
+
+    const hasPending = pendingTxns.length > 0;
+    const hasDues = card.current_due > 0;
+
+    res.json({
+      cardId: card.id,
+      cardLabel: `${card.bank_name} ${card.card_name} •••• ${card.last_four}`,
+      canRemove: !hasPending,
+      duesAmount: card.current_due,
+      pendingTxnCount: pendingTxns.length,
+      pendingTxns,
+      warning: hasPending
+        ? `Cannot remove this card while ${pendingTxns.length} pending transaction${pendingTxns.length === 1 ? '' : 's'} remain unsettled.`
+        : hasDues
+        ? `Outstanding due of ₹${card.current_due.toLocaleString('en-IN')} will remain payable directly with ${card.bank_name}. Historical transactions will be kept.`
+        : 'Historical transactions for this card will be preserved.',
+    });
+  });
+
+  app.delete('/api/cards/:cardId', authMiddleware, async (req: AuthedRequest, res) => {
+    const db = req.db || getDb();
+    const userId = req.userId!;
+    const otpSessionId = String(req.body?.otpSessionId || '').trim();
+    const otp = String(req.body?.otp || '').replace(/\D/g, '');
+
+    const card = db
+      .prepare(`SELECT id, bank_name, card_name, last_four, current_due FROM credit_cards WHERE id = ? AND user_id = ?`)
+      .get(req.params.cardId, userId) as
+      | { id: string; bank_name: string; card_name: string; last_four: string; current_due: number }
+      | undefined;
+
+    if (!card) {
+      res.status(404).json({ error: 'Card not found.' });
+      return;
+    }
+
+    const pendingCount = (
+      db
+        .prepare(
+          `SELECT COUNT(*) AS cnt
+           FROM transactions
+           WHERE user_id = ? AND status = 'Pending' AND (card_id = ? OR subtitle LIKE ?)`
+        )
+        .get(userId, card.id, `%${card.last_four}%`) as { cnt: number }
+    ).cnt;
+
+    if (pendingCount > 0) {
+      res.status(409).json({
+        error: 'Card cannot be removed while pending transactions are unsettled. Wait until they settle.',
+      });
+      return;
+    }
+
+    const user = db.prepare(`SELECT mobile FROM users WHERE id = ?`).get(userId) as { mobile: string } | undefined;
+    if (!user) {
+      res.status(404).json({ error: 'User not found.' });
+      return;
+    }
+
+    const otpCheck = await verifyOtpSession(
+      { otpSessionId, mobile: user.mobile, purpose: 'card_remove', otp },
+      db
+    );
+    if (!otpCheck.verified) {
+      res.status(otpCheck.statusCode || 400).json({ error: otpCheck.message });
+      return;
+    }
+
+    // Only delete the card row — historical transactions are never deleted
+    db.prepare(`DELETE FROM credit_cards WHERE id = ? AND user_id = ?`).run(card.id, userId);
+
+    res.json({
+      ok: true,
+      message: `${card.bank_name} •••• ${card.last_four} removed. Historical transactions remain saved.`,
+      state: buildClientState(db, userId),
+    });
+  });
+
+  // ============================================================================
+  // BANK ACCOUNTS: FRESH MPIN-GATED BALANCE ENQUIRY
+  // ============================================================================
+  app.post('/api/banks/:bankId/balance', authMiddleware, rateLimit(20, 60_000), (req: AuthedRequest, res) => {
+    const db = req.db || getDb();
+    const userId = req.userId!;
+    const mpin = String(req.body?.mpin || '');
+
+    const bank = db
+      .prepare(
+        `SELECT id, bank_name, nickname, masked_account, account_type, ledger_balance, pending_debits, applicable_holds
+         FROM bank_accounts
+         WHERE id = ? AND user_id = ?`
+      )
+      .get(req.params.bankId, userId) as
+      | {
+          id: string;
+          bank_name: string;
+          nickname: string;
+          masked_account: string;
+          account_type: string;
+          ledger_balance: number;
+          pending_debits: number;
+          applicable_holds: number;
+        }
+      | undefined;
+
+    if (!bank) {
+      res.status(404).json({ error: 'Linked bank account not found.' });
+      return;
+    }
+
+    const check = verifyUserMpinWithLockout(db, userId, mpin, { allowDemoVaultPin: true });
+    if (!check.ok) {
+      res.status(check.statusCode).json({ error: check.error || 'Incorrect 4-digit MPIN.' });
+      return;
+    }
+
+    const availableBalance = paiseToRupeesNumber(
+      Math.max(
+        0,
+        storedRupeesToPaise(bank.ledger_balance) -
+          storedRupeesToPaise(bank.pending_debits) -
+          storedRupeesToPaise(bank.applicable_holds)
+      )
+    );
+
+    res.json({
+      bankId: bank.id,
+      bankName: bank.bank_name,
+      nickname: bank.nickname,
+      maskedAccount: bank.masked_account,
+      accountType: bank.account_type,
+      balance: availableBalance,
+      ledgerBalance: bank.ledger_balance,
+      pendingDebits: bank.pending_debits,
+      applicableHolds: bank.applicable_holds,
+      checkedAt: Date.now(),
+      demoDisclosure: 'Demo balance — not connected to a live bank.',
     });
   });
 
@@ -1896,6 +2405,373 @@ export function createApiApp() {
     });
     const newToken = createAuthSession(db, userId, req);
     res.json({ token: newToken, state: buildClientState(db, userId) });
+  });
+
+  // ============================================================================
+  // TIER-1 CUSTOMER SUPPORT TICKETS, REDACTED CHAT & TIER-2 ESCALATION
+  // ============================================================================
+  function formatSupportTicketRow(
+    db: Database.Database,
+    row: {
+      id: string;
+      category: string;
+      status: string;
+      transaction_refs_json: string;
+      escalation_note: string | null;
+      created_at: number;
+      updated_at: number;
+    }
+  ) {
+    const countRow = db
+      .prepare(`SELECT COUNT(*) AS cnt FROM support_messages WHERE ticket_id = ?`)
+      .get(row.id) as { cnt: number };
+    let transactionRefs: string[] = [];
+    try {
+      transactionRefs = JSON.parse(row.transaction_refs_json || '[]');
+    } catch {
+      transactionRefs = [];
+    }
+    return {
+      id: row.id,
+      category: row.category,
+      status: row.status as 'Open' | 'Escalated' | 'Resolved',
+      transactionRefs,
+      escalationNote: row.escalation_note || undefined,
+      messageCount: countRow.cnt,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  function loadSupportMessages(db: Database.Database, ticketId: string): SupportMessageRecord[] {
+    const rows = db
+      .prepare(
+        `SELECT id, sender, body, engine, redacted_types_json, created_at
+         FROM support_messages
+         WHERE ticket_id = ?
+         ORDER BY created_at ASC, rowid ASC`
+      )
+      .all(ticketId) as Array<{
+      id: string;
+      sender: 'user' | 'assistant' | 'system';
+      body: string;
+      engine: 'gemini' | 'guided_fallback' | null;
+      redacted_types_json: string;
+      created_at: number;
+    }>;
+
+    return rows.map((m) => {
+      let redactedTypes: string[] = [];
+      try {
+        redactedTypes = JSON.parse(m.redacted_types_json || '[]');
+      } catch {
+        redactedTypes = [];
+      }
+      return {
+        id: m.id,
+        sender: m.sender,
+        body: m.body,
+        engine: m.engine,
+        redactedTypes,
+        createdAt: m.created_at,
+      };
+    });
+  }
+
+  app.get('/api/support/tickets', authMiddleware, (req: AuthedRequest, res) => {
+    const db = req.db || getDb();
+    const rows = db
+      .prepare(
+        `SELECT id, category, status, transaction_refs_json, escalation_note, created_at, updated_at
+         FROM support_tickets
+         WHERE user_id = ?
+         ORDER BY updated_at DESC`
+      )
+      .all(req.userId) as Array<{
+      id: string;
+      category: string;
+      status: string;
+      transaction_refs_json: string;
+      escalation_note: string | null;
+      created_at: number;
+      updated_at: number;
+    }>;
+
+    res.json({ tickets: rows.map((r) => formatSupportTicketRow(db, r)) });
+  });
+
+  app.post('/api/support/tickets', authMiddleware, (req: AuthedRequest, res) => {
+    const db = req.db || getDb();
+    const userId = req.userId!;
+    const forceNew = Boolean(req.body?.forceNew);
+
+    if (!forceNew) {
+      const existing = db
+        .prepare(
+          `SELECT id, category, status, transaction_refs_json, escalation_note, created_at, updated_at
+           FROM support_tickets
+           WHERE user_id = ? AND status = 'Open'
+           ORDER BY updated_at DESC
+           LIMIT 1`
+        )
+        .get(userId) as
+        | {
+            id: string;
+            category: string;
+            status: string;
+            transaction_refs_json: string;
+            escalation_note: string | null;
+            created_at: number;
+            updated_at: number;
+          }
+        | undefined;
+      if (existing) {
+        res.json({
+          ticket: formatSupportTicketRow(db, existing),
+          messages: loadSupportMessages(db, existing.id),
+        });
+        return;
+      }
+    }
+
+    const ticketId = `SUP-${crypto.randomInt(100000, 999999)}`;
+    const now = Date.now();
+    const welcomeId = `msg-${crypto.randomUUID().slice(0, 8)}`;
+
+    db.transaction(() => {
+      db.prepare(
+        `INSERT INTO support_tickets (id, user_id, category, status, transaction_refs_json, created_at, updated_at)
+         VALUES (?, ?, 'General Support', 'Open', '[]', ?, ?)`
+      ).run(ticketId, userId, now, now);
+      db.prepare(
+        `INSERT INTO support_messages (id, ticket_id, sender, body, engine, redacted_types_json, created_at)
+         VALUES (?, ?, 'system', ?, NULL, '[]', ?)`
+      ).run(welcomeId, ticketId, SUPPORT_WELCOME_MESSAGE, now);
+    })();
+
+    const created = db
+      .prepare(
+        `SELECT id, category, status, transaction_refs_json, escalation_note, created_at, updated_at
+         FROM support_tickets WHERE id = ?`
+      )
+      .get(ticketId) as {
+      id: string;
+      category: string;
+      status: string;
+      transaction_refs_json: string;
+      escalation_note: string | null;
+      created_at: number;
+      updated_at: number;
+    };
+
+    res.status(201).json({
+      ticket: formatSupportTicketRow(db, created),
+      messages: loadSupportMessages(db, ticketId),
+    });
+  });
+
+  app.get('/api/support/tickets/:ticketId', authMiddleware, (req: AuthedRequest, res) => {
+    const db = req.db || getDb();
+    const ticket = db
+      .prepare(
+        `SELECT id, category, status, transaction_refs_json, escalation_note, created_at, updated_at
+         FROM support_tickets WHERE id = ? AND user_id = ?`
+      )
+      .get(req.params.ticketId, req.userId) as
+      | {
+          id: string;
+          category: string;
+          status: string;
+          transaction_refs_json: string;
+          escalation_note: string | null;
+          created_at: number;
+          updated_at: number;
+        }
+      | undefined;
+
+    if (!ticket) {
+      res.status(404).json({ error: 'Support ticket not found.' });
+      return;
+    }
+
+    res.json({
+      ticket: formatSupportTicketRow(db, ticket),
+      messages: loadSupportMessages(db, ticket.id),
+    });
+  });
+
+  app.post('/api/support/tickets/:ticketId/messages', authMiddleware, rateLimit(30, 60_000), async (req: AuthedRequest, res) => {
+    const db = req.db || getDb();
+    const userId = req.userId!;
+    const rawBody = String(req.body?.message || '').trim();
+
+    if (!rawBody || rawBody.length > 1000) {
+      res.status(400).json({ error: 'Enter a message between 1 and 1000 characters.' });
+      return;
+    }
+
+    const ticket = db
+      .prepare(
+        `SELECT id, category, status, transaction_refs_json, escalation_note, created_at, updated_at
+         FROM support_tickets WHERE id = ? AND user_id = ?`
+      )
+      .get(req.params.ticketId, userId) as
+      | {
+          id: string;
+          category: string;
+          status: string;
+          transaction_refs_json: string;
+          escalation_note: string | null;
+          created_at: number;
+          updated_at: number;
+        }
+      | undefined;
+
+    if (!ticket) {
+      res.status(404).json({ error: 'Support ticket not found.' });
+      return;
+    }
+
+    // Automatic server-side redaction BEFORE storing or forwarding to Gemini
+    const { redactedText, redactedTypes } = redactSensitiveText(rawBody);
+    const history = loadSupportMessages(db, ticket.id);
+    const now = Date.now();
+    const userMsgId = `msg-${crypto.randomUUID().slice(0, 8)}`;
+
+    db.prepare(
+      `INSERT INTO support_messages (id, ticket_id, sender, body, engine, redacted_types_json, created_at)
+       VALUES (?, ?, 'user', ?, NULL, ?, ?)`
+    ).run(userMsgId, ticket.id, redactedText, JSON.stringify(redactedTypes), now);
+
+    const aiReply = await generateSupportReply({
+      db,
+      userId,
+      ticketId: ticket.id,
+      previousCategory: ticket.category,
+      history,
+      redactedUserMessage: redactedText,
+    });
+
+    const assistantMsgId = `msg-${crypto.randomUUID().slice(0, 8)}`;
+    const replyTime = Date.now();
+
+    let existingRefs: string[] = [];
+    try {
+      existingRefs = JSON.parse(ticket.transaction_refs_json || '[]');
+    } catch {
+      existingRefs = [];
+    }
+    const mergedRefs = Array.from(new Set([...existingRefs, ...aiReply.referencedTxnIds])).slice(0, 10);
+
+    db.transaction(() => {
+      db.prepare(
+        `INSERT INTO support_messages (id, ticket_id, sender, body, engine, redacted_types_json, created_at)
+         VALUES (?, ?, 'assistant', ?, ?, '[]', ?)`
+      ).run(assistantMsgId, ticket.id, aiReply.reply, aiReply.engine, replyTime);
+
+      db.prepare(
+        `UPDATE support_tickets SET category = ?, transaction_refs_json = ?, updated_at = ? WHERE id = ?`
+      ).run(aiReply.category, JSON.stringify(mergedRefs), replyTime, ticket.id);
+    })();
+
+    const updatedTicket = db
+      .prepare(
+        `SELECT id, category, status, transaction_refs_json, escalation_note, created_at, updated_at
+         FROM support_tickets WHERE id = ?`
+      )
+      .get(ticket.id) as {
+      id: string;
+      category: string;
+      status: string;
+      transaction_refs_json: string;
+      escalation_note: string | null;
+      created_at: number;
+      updated_at: number;
+    };
+
+    res.json({
+      ticket: formatSupportTicketRow(db, updatedTicket),
+      userMessage: {
+        id: userMsgId,
+        sender: 'user',
+        body: redactedText,
+        redactedTypes,
+        createdAt: now,
+      },
+      assistantMessage: {
+        id: assistantMsgId,
+        sender: 'assistant',
+        body: aiReply.reply,
+        engine: aiReply.engine,
+        redactedTypes: [],
+        createdAt: replyTime,
+      },
+      needsEscalation: aiReply.needsEscalation,
+      escalationPrompt: aiReply.needsEscalation ? SUPPORT_ESCALATION_PROMPT : undefined,
+      redactedTypes,
+    });
+  });
+
+  app.post('/api/support/tickets/:ticketId/escalate', authMiddleware, (req: AuthedRequest, res) => {
+    const db = req.db || getDb();
+    const userId = req.userId!;
+    const ticket = db
+      .prepare(
+        `SELECT id, category, status, transaction_refs_json, escalation_note, created_at, updated_at
+         FROM support_tickets WHERE id = ? AND user_id = ?`
+      )
+      .get(req.params.ticketId, userId) as
+      | {
+          id: string;
+          category: string;
+          status: string;
+          transaction_refs_json: string;
+          escalation_note: string | null;
+          created_at: number;
+          updated_at: number;
+        }
+      | undefined;
+
+    if (!ticket) {
+      res.status(404).json({ error: 'Support ticket not found.' });
+      return;
+    }
+
+    const now = Date.now();
+    const note =
+      'Escalation request recorded for Tier-2 support with your full chat history, category, and masked references. No live human agent is connected in this demo.';
+
+    if (ticket.status !== 'Escalated') {
+      db.transaction(() => {
+        db.prepare(
+          `UPDATE support_tickets SET status = 'Escalated', escalation_note = ?, updated_at = ? WHERE id = ?`
+        ).run(note, now, ticket.id);
+        db.prepare(
+          `INSERT INTO support_messages (id, ticket_id, sender, body, engine, redacted_types_json, created_at)
+           VALUES (?, ?, 'system', ?, NULL, '[]', ?)`
+        ).run(`msg-${crypto.randomUUID().slice(0, 8)}`, ticket.id, note, now);
+      })();
+    }
+
+    const updated = db
+      .prepare(
+        `SELECT id, category, status, transaction_refs_json, escalation_note, created_at, updated_at
+         FROM support_tickets WHERE id = ?`
+      )
+      .get(ticket.id) as {
+      id: string;
+      category: string;
+      status: string;
+      transaction_refs_json: string;
+      escalation_note: string | null;
+      created_at: number;
+      updated_at: number;
+    };
+
+    res.json({
+      ticket: formatSupportTicketRow(db, updated),
+      messages: loadSupportMessages(db, ticket.id),
+    });
   });
 
   app.get('/api/readiness', authMiddleware, (req: AuthedRequest, res) => {

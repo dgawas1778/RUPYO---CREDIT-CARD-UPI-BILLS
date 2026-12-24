@@ -18,10 +18,10 @@ import { ProtectAlert, RyoAiMessage } from '../../types';
 import { formatINR } from '../../utils/formatters';
 
 const SPEND_CATEGORIES = [
-  { label: 'Housing & Rent', amount: 38000, pct: 39, color: '#00E54F' },
-  { label: 'Electronics & Retail', amount: 24900, pct: 26, color: '#A3FF00' },
-  { label: 'Insurance & Utilities', amount: 18799, pct: 19, color: '#FFB800' },
-  { label: 'Travel & Dining', amount: 15210, pct: 16, color: '#64748B' },
+  { label: 'Housing & Rent', amount: 38000, pct: 39, color: '#D6C28A' },
+  { label: 'Electronics & Retail', amount: 24900, pct: 26, color: '#9D844B' },
+  { label: 'Insurance & Utilities', amount: 18799, pct: 19, color: '#E5B85C' },
+  { label: 'Travel & Dining', amount: 15210, pct: 16, color: '#6B665D' },
 ];
 
 const SUGGESTED_PROMPTS = [
@@ -91,20 +91,20 @@ export const ProtectScreen: React.FC = () => {
   };
 
   return (
-    <div className="px-4 pt-4 pb-28 space-y-5">
+    <div className="px-5 pt-4 pb-28 space-y-6">
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={goBack}
             aria-label="Back to dashboard"
-            className="min-w-[48px] min-h-[48px] -ml-2 flex items-center justify-center rounded-xl text-[var(--rupyo-text)] hover:bg-[var(--rupyo-surface-hover)]"
+            className="min-w-[44px] min-h-[44px] -ml-2 flex items-center justify-center rounded-xl text-[var(--rupyo-text)] hover:bg-[var(--rupyo-surface-hover)]"
           >
             <ArrowLeft className="w-5 h-5" />
           </button>
           <div>
-            <h1 className="text-lg font-bold text-[var(--rupyo-text)]">Ryo AI Shield</h1>
-            <p className="text-xs text-[var(--rupyo-muted)]">
+            <h1 className="font-editorial text-[26px] leading-tight text-[var(--rupyo-text)]">Ryo AI Shield</h1>
+            <p className="text-xs text-[var(--rupyo-muted)] mt-0.5">
               {state.consentPreferences.smsParsing
                 ? 'Statement & Fee Audit Active'
                 : 'SMS Parsing Paused · Enable in Profile'}
@@ -115,9 +115,9 @@ export const ProtectScreen: React.FC = () => {
         <button
           type="button"
           onClick={() => setRyoOpen(true)}
-          className="min-h-[44px] px-3.5 rounded-xl neo-button-volt text-xs font-semibold flex items-center gap-1.5"
+          className="min-h-[40px] px-3.5 rounded-xl btn-primary text-xs font-semibold flex items-center gap-1.5 shrink-0"
         >
-          <Sparkles className="w-4 h-4" />
+          <Sparkles className="w-3.5 h-3.5" />
           <span>Ask Ryo AI</span>
         </button>
       </div>
@@ -125,28 +125,28 @@ export const ProtectScreen: React.FC = () => {
       <NeoCard className="p-5 flex items-center gap-5">
         <div className="relative w-28 h-28 shrink-0 flex items-center justify-center">
           <svg className="w-28 h-28 -rotate-90" viewBox="0 0 100 100">
-            <circle cx="50" cy="50" r="44" fill="none" stroke="var(--rupyo-border)" strokeWidth="8" />
+            <circle cx="50" cy="50" r="44" fill="none" stroke="var(--rupyo-border)" strokeWidth="5.5" />
             <circle
               cx="50"
               cy="50"
               r="44"
               fill="none"
               stroke="var(--rupyo-accent)"
-              strokeWidth="8"
+              strokeWidth="5.5"
               strokeLinecap="round"
               strokeDasharray={circumference}
               strokeDashoffset={circumference * (1 - efficiencyScore / 100)}
             />
           </svg>
           <div className="absolute inset-0 flex flex-col items-center justify-center">
-            <span className="text-2xl font-bold font-mono-tabular text-[var(--rupyo-text)]">{efficiencyScore}</span>
+            <span className="text-2xl font-semibold font-mono-tabular text-[var(--rupyo-text)]">{efficiencyScore}</span>
             <span className="text-[11px] text-[var(--rupyo-muted)]">/ 100</span>
           </div>
         </div>
 
         <div className="space-y-1.5">
-          <p className="text-xs font-medium text-[var(--rupyo-accent)]">Financial Efficiency</p>
-          <h2 className="text-base font-bold text-[var(--rupyo-text)]">
+          <p className="rupyo-label text-[var(--rupyo-accent)]">Financial Efficiency</p>
+          <h2 className="text-base font-semibold text-[var(--rupyo-text)]">
             {activeAlerts.length > 0 ? `${activeAlerts.length} Statement Anomalies` : 'Clean Audit Cycle'}
           </h2>
           <p className="text-xs text-[var(--rupyo-muted)] leading-relaxed">
@@ -156,7 +156,7 @@ export const ProtectScreen: React.FC = () => {
       </NeoCard>
 
       <section className="space-y-3">
-        <h2 className="text-sm font-semibold text-[var(--rupyo-text)]">Flagged Charges &amp; Risk Alerts</h2>
+        <h2 className="rupyo-label px-0.5">Flagged Charges &amp; Risk Alerts</h2>
         <div className="space-y-2.5">
           {state.protectAlerts.map((alert) => (
             <button
@@ -180,7 +180,7 @@ export const ProtectScreen: React.FC = () => {
               <div className="flex items-start justify-between gap-3">
                 <div className="flex items-start gap-2.5 min-w-0">
                   {alert.resolved ? (
-                    <CheckCircle2 className="w-5 h-5 text-[var(--rupyo-accent)] shrink-0 mt-0.5" />
+                    <CheckCircle2 className="w-5 h-5 text-[var(--rupyo-success)] shrink-0 mt-0.5" />
                   ) : (
                     <ShieldAlert
                       className={`w-5 h-5 shrink-0 mt-0.5 ${
@@ -307,7 +307,7 @@ export const ProtectScreen: React.FC = () => {
                       void resolveProtectAlert(selectedAlert.id);
                       setSelectedAlert(null);
                     }}
-                    className="w-full min-h-[48px] rounded-xl neo-button-volt font-semibold text-sm"
+                    className="w-full min-h-[48px] rounded-xl btn-primary font-semibold text-sm"
                   >
                     Log Dispute &amp; Mark Resolved
                   </button>
@@ -321,7 +321,7 @@ export const ProtectScreen: React.FC = () => {
                   setSelectedAlert(null);
                   openRoute({ view: 'bill-pay', preselectedCategory: 'Credit Card', preselectedCardId: id }, 'cards');
                 }}
-                className="w-full min-h-[48px] rounded-xl neo-button-volt font-semibold text-sm"
+                className="w-full min-h-[48px] rounded-xl btn-primary font-semibold text-sm"
               >
                 Settle Card Bill Now
               </button>
@@ -354,7 +354,7 @@ export const ProtectScreen: React.FC = () => {
               type="submit"
               disabled={!ryoInput.trim() || ryoLoading}
               aria-label="Send message to Ryo AI"
-              className="min-w-[48px] min-h-[46px] rounded-xl neo-button-volt flex items-center justify-center disabled:opacity-45"
+              className="min-w-[48px] min-h-[46px] rounded-xl btn-primary flex items-center justify-center disabled:opacity-45"
             >
               <Send className="w-4 h-4" />
             </button>

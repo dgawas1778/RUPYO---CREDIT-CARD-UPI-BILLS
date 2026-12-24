@@ -32,8 +32,8 @@ export const NotificationsScreen: React.FC = () => {
     },
     3: {
       label: 'Tier 3 · Info',
-      color: 'text-[var(--rupyo-accent)]',
-      border: 'border-[var(--rupyo-accent)]/35',
+      color: 'text-[var(--rupyo-text-secondary)]',
+      border: 'border-[var(--rupyo-border-strong)]',
       icon: Sparkles,
     },
   };
@@ -73,7 +73,7 @@ export const NotificationsScreen: React.FC = () => {
   };
 
   return (
-    <div className="px-4 pt-4 pb-28 space-y-5">
+    <div className="px-5 pt-4 pb-28 space-y-6">
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <button
@@ -85,8 +85,8 @@ export const NotificationsScreen: React.FC = () => {
             <ArrowLeft className="w-5 h-5" />
           </button>
           <div>
-            <h1 className="text-lg font-semibold text-[var(--rupyo-text)]">Alerts</h1>
-            <p className="text-xs text-[var(--rupyo-muted)]">
+            <h1 className="font-editorial text-[26px] leading-tight text-[var(--rupyo-text)]">Alerts</h1>
+            <p className="text-xs text-[var(--rupyo-muted)] mt-0.5">
               {unreadCount > 0 ? `${unreadCount} unread updates` : 'All caught up'}
             </p>
           </div>
@@ -95,7 +95,7 @@ export const NotificationsScreen: React.FC = () => {
         <button
           type="button"
           onClick={() => void markAllNotificationsRead()}
-          className="min-h-[40px] px-3 rounded-xl bg-[var(--rupyo-surface)] border border-[var(--rupyo-border)] text-xs font-medium text-[var(--rupyo-accent)] flex items-center gap-1.5"
+          className="min-h-[40px] px-3 rounded-xl bg-[var(--rupyo-surface)] border border-[var(--rupyo-border)] text-xs font-medium text-[var(--rupyo-accent)] flex items-center gap-1.5 shrink-0"
         >
           <CheckCheck className="w-3.5 h-3.5" />
           <span>Mark All Read</span>
@@ -105,7 +105,7 @@ export const NotificationsScreen: React.FC = () => {
       {/* Group 1: Urgent */}
       {urgentNotifs.length > 0 && (
         <section className="space-y-2.5">
-          <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--rupyo-crimson)] px-0.5">
+          <h2 className="rupyo-label text-[var(--rupyo-crimson)] px-0.5">
             Urgent ({urgentNotifs.length})
           </h2>
           <div className="space-y-2.5">{urgentNotifs.map(renderNotifCard)}</div>
@@ -114,7 +114,7 @@ export const NotificationsScreen: React.FC = () => {
 
       {/* Group 2: Upcoming (Notifications + Recurring Renewals) */}
       <section className="space-y-2.5">
-        <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--rupyo-amber)] px-0.5">
+        <h2 className="rupyo-label text-[var(--rupyo-amber)] px-0.5">
           Upcoming ({upcomingNotifs.length + watchdog.subscriptions.length})
         </h2>
 
@@ -192,7 +192,7 @@ export const NotificationsScreen: React.FC = () => {
       {/* Group 3: Informational */}
       {(infoNotifs.length > 0 || watchdog.priceHikeCount > 0) && (
         <section className="space-y-2.5">
-          <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--rupyo-muted)] px-0.5">
+          <h2 className="rupyo-label px-0.5">
             Informational
           </h2>
           {watchdog.priceHikeCount > 0 && (

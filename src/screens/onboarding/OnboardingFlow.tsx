@@ -13,6 +13,7 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { motion } from 'motion/react';
+import { MpinFlowSheet } from '../../components/common/MpinFlowSheet';
 import { PinInput } from '../../components/common/PinInput';
 import { SkeletonBlock } from '../../components/common/SkeletonLoader';
 import { useApp } from '../../context/AppContext';
@@ -57,6 +58,7 @@ export const OnboardingFlow: React.FC = () => {
 
   const step = state.authState.onboardingStep;
   const authMode = state.authState.authMode;
+  const [forgotMpinOpen, setForgotMpinOpen] = useState(false);
 
   const [slideIndex, setSlideIndex] = useState(0);
   const [countryCode, setCountryCode] = useState('+91');
@@ -320,10 +322,10 @@ export const OnboardingFlow: React.FC = () => {
           transition={{ duration: 0.45 }}
           className="flex flex-col items-center"
         >
-          <div className="relative w-28 h-28 rounded-[26px] overflow-hidden border border-[#2C2C32] shadow-[0_0_48px_rgba(123,255,0,0.22)] bg-[#0A0A0A]">
+          <div className="relative w-28 h-28 rounded-[26px] overflow-hidden border border-[var(--rupyo-border-strong)] shadow-[0_18px_48px_rgba(0,0,0,0.45)] bg-[#101010]">
             <img src={RUPYO_APP_ICON_URL} alt="RUPYO App Icon" className="w-full h-full object-cover" />
           </div>
-          <h1 className="mt-6 text-3xl font-bold tracking-[0.18em] text-[var(--rupyo-text)]">RUPYO</h1>
+          <h1 className="mt-6 font-editorial text-[34px] tracking-[0.2em] text-[var(--rupyo-text)]">RUPYO</h1>
           <p className="mt-2 text-xs text-[var(--rupyo-muted)] tracking-wide">
             Credit, Payments &amp; Financial Command
           </p>
@@ -352,15 +354,15 @@ export const OnboardingFlow: React.FC = () => {
               alt="RUPYO"
               className="w-10 h-10 rounded-[12px] object-cover border border-[var(--rupyo-border)] bg-[#0A0A0A]"
             />
-            <span className="text-lg font-bold tracking-[0.12em] text-[var(--rupyo-text)]">RUPYO</span>
+            <span className="text-base font-editorial tracking-[0.16em] text-[var(--rupyo-text)]">RUPYO</span>
           </div>
-          <span className="text-xs font-medium text-[var(--rupyo-muted)]">Personal Finance</span>
+          <span className="rupyo-label">Personal Finance</span>
         </div>
 
         <div className="my-auto py-8 space-y-6">
           <div className="space-y-3">
-            <p className="text-xs font-medium text-[var(--rupyo-accent)]">{activeSlide.kicker}</p>
-            <h1 className="text-[26px] font-bold text-[var(--rupyo-text)] leading-tight tracking-tight">
+            <p className="rupyo-label text-[var(--rupyo-accent)]">{activeSlide.kicker}</p>
+            <h1 className="font-editorial text-[32px] text-[var(--rupyo-text)] leading-[1.12] tracking-[-0.01em]">
               {activeSlide.title}
             </h1>
             <p className="text-sm text-[var(--rupyo-muted)] leading-relaxed">{activeSlide.body}</p>
@@ -477,8 +479,8 @@ export const OnboardingFlow: React.FC = () => {
         </span>
       </div>
       <div>
-        <h2 className="text-2xl font-bold text-[var(--rupyo-text)]">{title}</h2>
-        <p className="text-sm text-[var(--rupyo-muted)] mt-1">{subtitle}</p>
+        <h2 className="font-editorial text-[28px] leading-[1.12] text-[var(--rupyo-text)]">{title}</h2>
+        <p className="text-sm text-[var(--rupyo-muted)] mt-1.5">{subtitle}</p>
       </div>
     </div>
   );
@@ -495,6 +497,13 @@ export const OnboardingFlow: React.FC = () => {
               <span className="text-sm text-[var(--rupyo-text)] block">4-Digit MPIN</span>
               <PinInput length={4} value={signinMpin} onChange={setSigninMpin} masked label="Sign-in MPIN" />
               {errorMsg && <p className="text-xs text-[var(--rupyo-crimson)] leading-relaxed">{errorMsg}</p>}
+              <button
+                type="button"
+                onClick={() => setForgotMpinOpen(true)}
+                className="min-h-[36px] text-xs font-medium text-[var(--rupyo-accent)] hover:underline"
+              >
+                Forgot MPIN?
+              </button>
             </div>
 
             {biometricSupported && (
@@ -505,7 +514,7 @@ export const OnboardingFlow: React.FC = () => {
                 className="w-full min-h-[48px] rounded-xl bg-[var(--rupyo-surface)] border border-[var(--rupyo-border)] text-[var(--rupyo-text)] text-sm font-medium flex items-center justify-center gap-2"
               >
                 <Fingerprint className="w-4 h-4 text-[var(--rupyo-accent)]" />
-                <span>Sign In with Device Biometric</span>
+                <span>Biometric Login</span>
               </button>
             )}
           </div>
@@ -514,10 +523,23 @@ export const OnboardingFlow: React.FC = () => {
             type="button"
             disabled={loading || signinMpin.length !== 4}
             onClick={handleVerifySigninMpin}
-            className="w-full min-h-[50px] rounded-xl neo-button-volt font-semibold text-sm disabled:opacity-45"
+            className="w-full min-h-[50px] rounded-xl btn-primary font-semibold text-sm disabled:opacity-45"
           >
-            {loading ? 'Unlocking Vault...' : 'Sign In to Dashboard'}
+            {loading ? 'Signing in...' : 'Sign In'}
           </button>
+
+          <MpinFlowSheet
+            open={forgotMpinOpen}
+            onClose={() => setForgotMpinOpen(false)}
+            initialMode="forgot"
+            mobileOverride={mobile}
+            unauthenticated
+            onResetSuccess={(token, nextState) => {
+              if (token) {
+                applyAuthenticatedSession(token, nextState);
+              }
+            }}
+          />
         </div>
       );
     }
@@ -528,8 +550,8 @@ export const OnboardingFlow: React.FC = () => {
         <div className="min-h-full flex flex-col justify-between px-6 py-6 bg-[var(--rupyo-shell)]">
           <div className="space-y-6">
             {renderStepHeader(
-              'Verify your number',
-              `Enter the 6-digit code for ${maskedDisplay}.`,
+              'OTP Verification',
+              `A 6-digit OTP has been generated for ${maskedDisplay}.`,
               'SCR-02'
             )}
 
@@ -689,7 +711,7 @@ export const OnboardingFlow: React.FC = () => {
         <button
           type="button"
           onClick={handleUserInfoSubmit}
-          className="w-full mt-5 min-h-[50px] rounded-xl neo-button-volt font-semibold text-sm"
+          className="w-full mt-5 min-h-[50px] rounded-xl btn-primary font-semibold text-sm"
         >
           Verify Eligibility
         </button>
@@ -786,11 +808,11 @@ export const OnboardingFlow: React.FC = () => {
                   <Fingerprint className="w-5 h-5 text-[var(--rupyo-accent)]" />
                 </div>
                 <div className="min-w-0">
-                  <p className="text-sm font-medium text-[var(--rupyo-text)]">Device Biometric (WebAuthn)</p>
+                  <p className="text-sm font-medium text-[var(--rupyo-text)]">Biometric Login</p>
                   <p className="text-xs text-[var(--rupyo-muted)]">
                     {biometricSupported
-                      ? 'Hardware Touch ID / Face ID / Windows Hello supported'
-                      : 'Not available in this browser — MPIN fallback active'}
+                      ? 'Use Touch ID, Face ID, or device unlock'
+                      : 'Unavailable in this browser — use MPIN'}
                   </p>
                 </div>
               </div>
@@ -802,7 +824,7 @@ export const OnboardingFlow: React.FC = () => {
                 aria-label="Toggle device biometric access"
                 onClick={() => setBiometricEnabled((v) => !v)}
                 className={`min-w-[52px] min-h-[32px] p-1 rounded-full transition-colors flex items-center shrink-0 disabled:opacity-40 ${
-                  biometricEnabled ? 'bg-[#00E54F] justify-end' : 'bg-[var(--rupyo-border)] justify-start'
+                  biometricEnabled ? 'bg-[var(--rupyo-success)] justify-end' : 'bg-[var(--rupyo-border-strong)] justify-start'
                 }`}
               >
                 <span className="w-6 h-6 rounded-full bg-white shadow" />
@@ -815,7 +837,7 @@ export const OnboardingFlow: React.FC = () => {
           type="button"
           disabled={!isMpinMatch}
           onClick={handleSecuritySave}
-          className="w-full mt-2 min-h-[50px] rounded-xl neo-button-volt font-semibold text-sm disabled:opacity-45 transition-opacity"
+          className="w-full mt-2 min-h-[50px] rounded-xl btn-primary font-semibold text-sm disabled:opacity-45 transition-opacity"
         >
           Save Security PIN
         </button>
@@ -889,7 +911,7 @@ export const OnboardingFlow: React.FC = () => {
               type="checkbox"
               checked={bureauConsent}
               onChange={(e) => setBureauConsent(e.target.checked)}
-              className="mt-0.5 w-5 h-5 accent-[#00E54F] shrink-0"
+              className="mt-0.5 w-5 h-5 accent-[var(--rupyo-accent)] shrink-0"
             />
             <span className="text-xs text-[var(--rupyo-text-secondary)] leading-relaxed">
               I authorize RUPYO to perform a soft credit inquiry per RBI &amp; DPDP guidelines. Soft inquiries do not affect your credit score.
@@ -911,14 +933,14 @@ export const OnboardingFlow: React.FC = () => {
             >
               <div className="relative w-32 h-32 flex items-center justify-center">
                 <svg className="w-32 h-32 -rotate-90" viewBox="0 0 120 120">
-                  <circle cx="60" cy="60" r="52" fill="none" stroke="var(--rupyo-border)" strokeWidth="8" />
+                  <circle cx="60" cy="60" r="52" fill="none" stroke="var(--rupyo-border)" strokeWidth="5.5" />
                   <motion.circle
                     cx="60"
                     cy="60"
                     r="52"
                     fill="none"
-                    stroke={inquiryResult.approved ? '#00E54F' : '#FFB800'}
-                    strokeWidth="8"
+                    stroke={inquiryResult.approved ? 'var(--rupyo-success)' : 'var(--rupyo-amber)'}
+                    strokeWidth="5.5"
                     strokeLinecap="round"
                     strokeDasharray={circumference}
                     initial={{ strokeDashoffset: circumference }}
@@ -927,15 +949,15 @@ export const OnboardingFlow: React.FC = () => {
                   />
                 </svg>
                 <div className="absolute inset-0 flex flex-col items-center justify-center">
-                  <span className="text-2xl font-bold font-mono-tabular text-[var(--rupyo-text)]">
+                  <span className="text-2xl font-semibold font-mono-tabular text-[var(--rupyo-text)]">
                     {inquiryResult.score}
                   </span>
-                  <span className="text-xs text-[var(--rupyo-muted)]">CIBIL</span>
+                  <span className="rupyo-label mt-0.5">CIBIL</span>
                 </div>
               </div>
               <p
                 className={`text-sm font-semibold ${
-                  inquiryResult.approved ? 'text-[var(--rupyo-accent)]' : 'text-[var(--rupyo-amber)]'
+                  inquiryResult.approved ? 'text-[var(--rupyo-success)]' : 'text-[var(--rupyo-amber)]'
                 }`}
               >
                 {inquiryResult.approved ? 'Access Granted · 750+ Demo Eligible' : 'Credit Builder Track Recommended'}
@@ -951,7 +973,7 @@ export const OnboardingFlow: React.FC = () => {
           type="button"
           disabled={loading}
           onClick={() => handleBureauCheck()}
-          className="w-full min-h-[50px] rounded-xl neo-button-volt font-semibold text-sm disabled:opacity-50"
+          className="w-full min-h-[50px] rounded-xl btn-primary font-semibold text-sm disabled:opacity-50"
         >
           {loading ? 'Checking Eligibility...' : 'Check Credit Eligibility'}
         </button>
@@ -964,13 +986,13 @@ export const OnboardingFlow: React.FC = () => {
     return (
       <div className="min-h-full flex flex-col justify-between px-6 py-8 bg-[var(--rupyo-shell)]">
         <div className="space-y-5 my-auto">
-          <div className="w-16 h-16 rounded-2xl bg-[#FFB800]/15 border border-[#FFB800]/40 flex items-center justify-center">
+          <div className="w-16 h-16 rounded-2xl bg-[var(--rupyo-amber-bg)] border border-[var(--rupyo-amber)]/35 flex items-center justify-center">
             <TrendingUp className="w-8 h-8 text-[var(--rupyo-amber)]" />
           </div>
 
           <div className="space-y-2">
-            <p className="text-xs font-semibold text-[var(--rupyo-amber)]">RUPYO Credit Builder Programme</p>
-            <h2 className="text-2xl font-bold text-[var(--rupyo-text)]">Bridge the 38-Point Gap to 750+</h2>
+            <p className="rupyo-label text-[var(--rupyo-amber)]">RUPYO Credit Builder Programme</p>
+            <h2 className="font-editorial text-[28px] leading-[1.12] text-[var(--rupyo-text)]">Bridge the 38-Point Gap to 750+</h2>
             <p className="text-sm text-[var(--rupyo-muted)] leading-relaxed">
               Your simulated educational demo score is{' '}
               <span className="font-mono-tabular text-[var(--rupyo-text)] font-semibold">{DEMO_WAITLIST_SCORE}</span>{' '}
@@ -993,7 +1015,7 @@ export const OnboardingFlow: React.FC = () => {
             type="button"
             disabled={loading}
             onClick={() => finalizeRegistration(true)}
-            className="w-full min-h-[50px] rounded-xl neo-button-volt font-semibold text-sm disabled:opacity-50"
+            className="w-full min-h-[50px] rounded-xl btn-primary font-semibold text-sm disabled:opacity-50"
           >
             {loading ? 'Activating Builder Track...' : 'Enter Credit Builder Programme'}
           </button>
@@ -1068,7 +1090,7 @@ export const OnboardingFlow: React.FC = () => {
                     aria-label={`Toggle ${perm.title}`}
                     onClick={() => toggleConsent(perm.key)}
                     className={`min-w-[48px] min-h-[28px] p-1 rounded-full transition-colors flex items-center shrink-0 ${
-                      enabled ? 'bg-[#00E54F] justify-end' : 'bg-[var(--rupyo-border)] justify-start'
+                      enabled ? 'bg-[var(--rupyo-success)] justify-end' : 'bg-[var(--rupyo-border-strong)] justify-start'
                     }`}
                   >
                     <span className="w-5 h-5 rounded-full bg-white shadow" />
@@ -1084,7 +1106,7 @@ export const OnboardingFlow: React.FC = () => {
             type="button"
             disabled={loading}
             onClick={() => finalizeRegistration(false)}
-            className="w-full min-h-[50px] rounded-xl neo-button-volt font-semibold text-sm flex items-center justify-center gap-2 disabled:opacity-50"
+            className="w-full min-h-[50px] rounded-xl btn-primary font-semibold text-sm flex items-center justify-center gap-2 disabled:opacity-50"
           >
             <CheckCircle2 className="w-4 h-4" />
             <span>{loading ? 'Creating Encrypted Vault...' : 'Activate RUPYO Vault'}</span>
@@ -1110,7 +1132,7 @@ export const OnboardingFlow: React.FC = () => {
       <button
         type="button"
         onClick={() => setOnboardingStep('SCR-02')}
-        className="min-h-[48px] px-6 rounded-xl neo-button-volt font-semibold text-sm"
+        className="min-h-[48px] px-6 rounded-xl btn-primary font-semibold text-sm"
       >
         Open Welcome Screen
       </button>

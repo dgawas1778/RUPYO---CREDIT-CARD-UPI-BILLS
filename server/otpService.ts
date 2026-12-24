@@ -11,7 +11,14 @@ import {
   redisTtl,
 } from './redisClient.ts';
 
-export type OtpPurpose = 'login' | 'signup' | 'card_control' | 'email_verify';
+export type OtpPurpose =
+  | 'login'
+  | 'signup'
+  | 'card_control'
+  | 'email_verify'
+  | 'mpin_change'
+  | 'mpin_reset'
+  | 'card_remove';
 export type OtpAuthMode = 'development' | 'external_adapter';
 
 export interface OtpDispatchResult {

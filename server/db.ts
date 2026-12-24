@@ -308,6 +308,35 @@ function initializeSchema(db: Database.Database): void {
       created_at INTEGER NOT NULL,
       PRIMARY KEY (key, user_id)
     );
+
+    CREATE TABLE IF NOT EXISTS mpin_change_tickets (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      expires_at INTEGER NOT NULL,
+      used INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS support_tickets (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      category TEXT NOT NULL DEFAULT 'General Support',
+      status TEXT NOT NULL DEFAULT 'Open',
+      transaction_refs_json TEXT NOT NULL DEFAULT '[]',
+      escalation_note TEXT,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS support_messages (
+      id TEXT PRIMARY KEY,
+      ticket_id TEXT NOT NULL REFERENCES support_tickets(id) ON DELETE CASCADE,
+      sender TEXT NOT NULL,
+      body TEXT NOT NULL,
+      engine TEXT,
+      redacted_types_json TEXT NOT NULL DEFAULT '[]',
+      created_at INTEGER NOT NULL
+    );
   `);
 
   // Safe idempotent column migration for existing SQLite databases
@@ -322,6 +351,12 @@ function initializeSchema(db: Database.Database): void {
   }
   if (!userColumns.some((c) => c.name === 'email_verification_pending')) {
     db.exec(`ALTER TABLE users ADD COLUMN email_verification_pending INTEGER NOT NULL DEFAULT 0`);
+  }
+  if (!userColumns.some((c) => c.name === 'mpin_failed_attempts')) {
+    db.exec(`ALTER TABLE users ADD COLUMN mpin_failed_attempts INTEGER NOT NULL DEFAULT 0`);
+  }
+  if (!userColumns.some((c) => c.name === 'mpin_locked_until')) {
+    db.exec(`ALTER TABLE users ADD COLUMN mpin_locked_until INTEGER`);
   }
 
   // One-time data baseline migration (verified existing DBs start at PRAGMA user_version = 0).

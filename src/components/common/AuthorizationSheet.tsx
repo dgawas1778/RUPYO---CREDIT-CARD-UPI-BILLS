@@ -87,16 +87,23 @@ export const AuthorizationSheet: React.FC<AuthorizationSheetProps> = ({
             <p className="text-xs text-[var(--rupyo-muted)]">Authorizing Amount</p>
             <p className="text-2xl font-bold font-mono-tabular text-[var(--rupyo-text)] mt-0.5">{formatINR(amount)}</p>
           </div>
-          <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--rupyo-accent)]">
+          <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--rupyo-success)]">
             <ShieldCheck className="w-4 h-4" />
             <span>Encrypted Auth</span>
           </div>
         </div>
 
         <div className="space-y-3">
-          <label className="text-sm font-medium text-[var(--rupyo-text)] flex items-center gap-2">
-            <Lock className="w-4 h-4 text-[var(--rupyo-muted)]" />
-            <span>Enter 4-Digit MPIN</span>
+          <label className="text-sm font-medium text-[var(--rupyo-text)] flex items-center justify-between gap-2">
+            <span className="flex items-center gap-2">
+              <Lock className="w-4 h-4 text-[var(--rupyo-muted)]" />
+              <span>Enter 4-Digit MPIN</span>
+            </span>
+            {state.demoVaultActive && (
+              <span className="text-[11px] font-medium text-[var(--rupyo-muted)] tabular-nums">
+                Demo MPIN: 0000
+              </span>
+            )}
           </label>
 
           <PinInput
@@ -117,7 +124,7 @@ export const AuthorizationSheet: React.FC<AuthorizationSheetProps> = ({
             type="button"
             disabled={busy || mpin.length !== 4}
             onClick={handleConfirmMpin}
-            className="w-full min-h-[48px] rounded-xl neo-button-volt font-semibold text-sm flex items-center justify-center disabled:opacity-45 transition-opacity"
+            className="w-full btn-primary flex items-center justify-center disabled:opacity-45 transition-opacity"
           >
             {busy ? 'Authorizing...' : `Confirm & Pay ${formatINR(amount)}`}
           </button>
@@ -127,10 +134,10 @@ export const AuthorizationSheet: React.FC<AuthorizationSheetProps> = ({
               type="button"
               disabled={busy}
               onClick={handleBiometric}
-              className="w-full min-h-[48px] rounded-xl bg-[var(--rupyo-inset)] border border-[var(--rupyo-border)] text-[var(--rupyo-text)] font-medium text-sm flex items-center justify-center gap-2 hover:bg-[var(--rupyo-surface-hover)] disabled:opacity-50 transition-colors"
+              className="w-full btn-secondary flex items-center justify-center gap-2 disabled:opacity-50"
             >
               <Fingerprint className="w-4 h-4 text-[var(--rupyo-accent)]" />
-              <span>Authorize with Device Biometric</span>
+              <span>Biometric Login</span>
             </button>
           )}
         </div>

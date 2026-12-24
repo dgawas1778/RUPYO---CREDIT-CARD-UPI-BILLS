@@ -185,20 +185,20 @@ export const PayScreen: React.FC = () => {
   };
 
   return (
-    <div className="px-4 pt-4 pb-28 space-y-5">
+    <div className="px-5 pt-6 pb-28 space-y-6">
       <div className="flex items-center justify-between gap-2">
         <div>
-          <h1 className="text-xl font-bold text-[var(--rupyo-text)]">RUPYO Pay</h1>
-          <p className="text-xs text-[var(--rupyo-muted)]">
+          <h1 className="font-editorial text-[26px] text-[var(--rupyo-text)] leading-tight">RUPYO Pay</h1>
+          <p className="text-xs font-mono-tabular text-[var(--rupyo-muted)] mt-0.5">
             {state.bankAccounts.find((b) => b.isPrimary)?.vpa || 'aarav.k@rupyo'}
           </p>
         </div>
         <button
           type="button"
           onClick={() => setUpiManageOpen(true)}
-          className="min-h-[44px] px-3 rounded-xl bg-[var(--rupyo-surface)] border border-[var(--rupyo-border)] text-xs font-medium text-[var(--rupyo-text)] flex items-center gap-1.5"
+          className="min-h-[40px] px-3 rounded-xl bg-[var(--rupyo-surface)] border border-[var(--rupyo-border)] text-xs font-medium text-[var(--rupyo-text)] flex items-center gap-1.5 hover:border-[var(--rupyo-border-strong)] transition-colors"
         >
-          <Settings2 className="w-4 h-4 text-[var(--rupyo-accent)]" />
+          <Settings2 className="w-3.5 h-3.5 text-[var(--rupyo-muted)]" />
           <span>Manage UPI</span>
         </button>
       </div>
@@ -272,8 +272,8 @@ export const PayScreen: React.FC = () => {
           <NeoCard className="p-5 space-y-4">
             <div className="flex items-start justify-between gap-3 pb-3 border-b border-[var(--rupyo-border)]">
               <div>
-                <p className="text-xs text-[var(--rupyo-accent)] font-medium">✓ Verified UPI Recipient</p>
-                <h2 className="text-lg font-bold text-[var(--rupyo-text)] mt-0.5">{recipient.name}</h2>
+                <p className="text-xs text-[var(--rupyo-success)] font-medium">✓ Verified UPI Recipient</p>
+                <h2 className="text-lg font-semibold text-[var(--rupyo-text)] mt-0.5">{recipient.name}</h2>
                 <p className="text-xs text-[var(--rupyo-muted)] font-mono-tabular">{recipient.vpa}</p>
               </div>
               <button
@@ -339,7 +339,7 @@ export const PayScreen: React.FC = () => {
               <div
                 className={`p-3 rounded-xl border flex items-center justify-between gap-2 text-xs ${
                   upiCashback.eligible
-                    ? 'bg-[var(--rupyo-accent-bg)] border-[var(--rupyo-accent)]/35 text-[var(--rupyo-accent)]'
+                    ? 'bg-[var(--rupyo-success-bg)] border-[var(--rupyo-success)]/30 text-[var(--rupyo-success)]'
                     : 'neo-inset text-[var(--rupyo-muted)]'
                 }`}
               >
@@ -357,7 +357,7 @@ export const PayScreen: React.FC = () => {
 
             <div className="space-y-1.5">
               <label className="block text-xs font-medium text-[var(--rupyo-muted)]" htmlFor="upi-source">
-                Pay From (Bank or RuPay Credit UPI)
+                Pay From
               </label>
               <select
                 id="upi-source"
@@ -381,7 +381,7 @@ export const PayScreen: React.FC = () => {
                   setAuthOpen(true);
                 }
               }}
-              className="w-full min-h-[50px] rounded-xl neo-button-volt font-semibold text-sm disabled:opacity-45"
+              className="w-full btn-primary font-semibold text-sm disabled:opacity-45"
             >
               {amountValidation.valid && amountValidation.formatted
                 ? `Confirm & Pay ${amountValidation.formatted}`
@@ -420,7 +420,7 @@ export const PayScreen: React.FC = () => {
                 <button
                   type="button"
                   onClick={handleVerifyVpa}
-                  className="min-h-[48px] px-4 rounded-xl neo-button-volt font-semibold text-xs flex items-center gap-1.5 shrink-0"
+                  className="min-h-[48px] px-4 btn-primary text-xs font-semibold flex items-center gap-1.5 shrink-0"
                 >
                   <Send className="w-3.5 h-3.5" />
                   <span>Pay</span>
@@ -551,33 +551,33 @@ export const PayScreen: React.FC = () => {
                   setKindFilter('All');
                   setStatusFilter('All');
                 }}
-                className="min-h-[42px] px-4 rounded-xl neo-button-volt text-xs font-semibold"
+                className="min-h-[42px] px-4 btn-primary text-xs font-semibold"
               >
                 Reset Filters
               </button>
             </NeoCard>
           ) : (
-            <div className="space-y-2">
+            <div className="divide-y divide-[var(--rupyo-border)] border-y border-[var(--rupyo-border)]">
               {filteredTxns.map((txn) => (
                   <button
                     key={txn.id}
                     type="button"
                     onClick={() => setSelectedTxn(txn)}
-                    className="w-full p-3.5 rounded-[14px] neo-card flex items-center justify-between gap-3 text-left hover:border-[var(--rupyo-accent)] transition-colors"
+                    className="w-full py-3.5 flex items-center justify-between gap-3 text-left hover:opacity-85 transition-opacity"
                   >
                     <div className="flex items-center gap-3 min-w-0">
-                      <div className="w-9 h-9 rounded-xl neo-inset flex items-center justify-center shrink-0">
+                      <div className="w-9 h-9 rounded-full bg-[var(--rupyo-surface)] border border-[var(--rupyo-border)] flex items-center justify-center shrink-0">
                         <TxnCategoryIcon kind={txn.kind} />
                       </div>
                       <div className="min-w-0">
-                        <p className="text-sm font-medium text-[var(--rupyo-text)] truncate">{txn.title}</p>
-                        <p className="text-xs text-[var(--rupyo-muted)] truncate">
+                        <p className="text-[13.5px] font-medium text-[var(--rupyo-text)] truncate">{txn.title}</p>
+                        <p className="text-[11px] text-[var(--rupyo-muted)] truncate mt-0.5">
                           {txn.kind} · {txn.timestamp}
                         </p>
                       </div>
                     </div>
                     <div className="text-right shrink-0">
-                      <p className={`text-sm font-semibold font-mono-tabular ${getTxnAmountColorClass(txn)}`}>
+                      <p className={`text-[13.5px] font-semibold font-mono-tabular ${getTxnAmountColorClass(txn)}`}>
                         {formatTxnAmountDisplay(txn, 'Coins')}
                       </p>
                       {shouldShowTxnRowStatus(txn) && (
@@ -646,8 +646,8 @@ export const PayScreen: React.FC = () => {
               </div>
               {selectedTxn.cashbackEarned ? (
                 <div className="flex justify-between py-1.5">
-                  <span className="text-[var(--rupyo-accent)]">Cashback Credited</span>
-                  <span className="font-mono-tabular font-semibold text-[var(--rupyo-accent)]">
+                  <span className="text-[var(--rupyo-success)]">Cashback Credited</span>
+                  <span className="font-mono-tabular font-semibold text-[var(--rupyo-success)]">
                     +{formatINR(selectedTxn.cashbackEarned)}
                   </span>
                 </div>
@@ -794,7 +794,7 @@ export const PayScreen: React.FC = () => {
                     void updateBankVpa(primary.id, customVpaEdit.trim());
                   }
                 }}
-                className="min-h-[44px] px-3.5 rounded-xl neo-button-volt text-xs font-semibold"
+                className="min-h-[44px] px-3.5 btn-primary text-xs font-semibold"
               >
                 Save VPA
               </button>

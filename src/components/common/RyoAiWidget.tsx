@@ -131,7 +131,7 @@ export const RyoAiWidget: React.FC = () => {
               type="submit"
               disabled={!input.trim() || loading}
               aria-label="Send message to Ryo AI"
-              className="min-w-[48px] min-h-[46px] rounded-xl neo-button-volt flex items-center justify-center disabled:opacity-45"
+              className="min-w-[48px] min-h-[46px] rounded-xl btn-primary flex items-center justify-center disabled:opacity-45"
             >
               <Send className="w-4 h-4" />
             </button>
