@@ -207,7 +207,34 @@ function requireAuth() {
 export function createApiApp() {
   const app = express();
   const IS_SERVERLESS = isServerlessRuntime();
+  // CORS configuration for RUPYO Web and Android
+  const allowedOrigins = new Set([
+    'https://rupyo-credit-card-upi-bills.vercel.app',
+    'https://localhost',
+  ]);
 
+  app.use((req, res, next) => {
+    const origin = req.headers.origin;
+
+    if (origin && allowedOrigins.has(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader(
+        'Access-Control-Allow-Methods',
+        'GET, POST, PUT, PATCH, DELETE, OPTIONS'
+      );
+      res.setHeader(
+        'Access-Control-Allow-Headers',
+        'Content-Type, Authorization, Idempotency-Key'
+      );
+    }
+
+    if (req.method === 'OPTIONS') {
+      return res.sendStatus(204);
+    }
+
+    next();
+  });
   // Handle pre-parsed bodies in Vercel @vercel/node serverless functions without hanging body-parser
   app.use((req, _res, next) => {
     const anyReq = req as unknown as { body?: unknown; _body?: boolean };
