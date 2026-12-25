@@ -8,6 +8,12 @@ import {
   computeSubscriptionWatchdog,
   getTodayIsoDate,
 } from './finance.ts';
+import {
+  BIOMETRIC_PAYMENT_LIMIT_RUPEES,
+  CREDIT_BUILDER_HABITS,
+  LOAN_OFFER_TEMPLATES,
+  REWARD_PROBABILITY_TABLE,
+} from '../shared/financeCatalog.ts';
 import { isDemoModeEnabled } from './otpService.ts';
 
 export function buildClientState(db: Database.Database, userId: string) {
@@ -32,6 +38,9 @@ export function buildClientState(db: Database.Database, userId: string) {
     spin_remaining: number;
     scratch_available: number;
     last_reward_label: string | null;
+    last_spin_date?: string | null;
+    last_scratch_date?: string | null;
+    mpin_changed_at?: number | null;
     consent_json: string;
     credit_builder_json: string;
   };
@@ -208,6 +217,10 @@ export function buildClientState(db: Database.Database, userId: string) {
     themeMode: user.theme_mode,
     language: user.preferred_language,
     demoVaultActive: isDemoModeEnabled() && user.mobile === '9820451930',
+    biometricPaymentLimit: BIOMETRIC_PAYMENT_LIMIT_RUPEES,
+    mpinChangedAt: user.mpin_changed_at ?? null,
+    supportEmailConfigured: Boolean((process.env.SUPPORT_EMAIL || '').trim()),
+    supportEmail: (process.env.SUPPORT_EMAIL || '').trim() || null,
     authState: {
       isAuthenticated: true,
       onboardingStep: 'SCR-05C',
@@ -266,6 +279,22 @@ export function buildClientState(db: Database.Database, userId: string) {
       const canTrackOldestAccount = cardRows.length > 0;
       const hasActiveCard = cardRows.some((c) => c.card_frozen === 0);
 
+      const savedActionRows = db
+        .prepare(`SELECT action_id, completed, updated_at FROM credit_builder_actions WHERE user_id = ?`)
+        .all(userId) as Array<{ action_id: string; completed: number; updated_at: number }>;
+      const actionMap = new Map(savedActionRows.map((r) => [r.action_id, r]));
+      const manualActions = CREDIT_BUILDER_HABITS.map((h) => {
+        const saved = actionMap.get(h.id);
+        return {
+          id: h.id,
+          title: h.title,
+          description: h.description,
+          impactLabel: h.impactLabel,
+          completed: Boolean(saved?.completed),
+          updatedAt: saved?.updated_at ?? null,
+        };
+      });
+
       const monthlyChecklist = [
         {
           id: 'pay_on_time',
@@ -315,9 +344,10 @@ export function buildClientState(db: Database.Database, userId: string) {
 
       return {
         targetScore: typeof savedCb.targetScore === 'number' ? savedCb.targetScore : 760,
-        goalsCompleted: monthlyChecklist.filter((g) => g.completed).map((g) => g.id),
+        goalsCompleted: manualActions.filter((g) => g.completed).map((g) => g.id),
         utilizationTargetPct: utilTarget,
         monthlyChecklist,
+        manualActions,
       };
     })(),
     bankAccounts: bankRows.map((b) => ({
@@ -399,28 +429,103 @@ export function buildClientState(db: Database.Database, userId: string) {
         status: u.status,
       };
     }),
-    loanOffers: [
-      {
-        id: 'loan-rupyo-cash',
-        title: 'RUPYO Instant Credit Line',
-        type: 'Personal Credit Line',
-        maxAmount: 500000,
-        aprRange: '11.99% p.a.',
-        tenureOptions: [6, 12, 24, 36],
-        processingFee: 'Zero foreclosure penalty',
-        highlight: score >= 750 ? 'Eligible for 750+ Credit Members' : 'Available once score reaches 750+',
-      },
-      {
-        id: 'loan-lamf',
-        title: 'Loan Against Mutual Funds',
-        type: 'Loan Against Mutual Funds',
-        maxAmount: 1000000,
-        aprRange: '9.90% p.a.',
-        tenureOptions: [12, 24, 36],
-        processingFee: 'Pay interest only on utilized amount',
-        highlight: 'Keep mutual fund units invested',
-      },
-    ],
+    loanOffers: LOAN_OFFER_TEMPLATES.map((tpl) => ({
+      id: tpl.id,
+      title: tpl.title,
+      lender: tpl.lender,
+      category: tpl.category,
+      type: tpl.type,
+      minAmount: tpl.minAmount,
+      maxAmount: tpl.maxAmount,
+      indicativeRate: tpl.indicativeRate,
+      aprRange: tpl.aprRange,
+      tenureOptions: tpl.tenureOptions,
+      processingFee: tpl.processingFee,
+      minScore: tpl.minScore,
+      eligibilitySummary: tpl.eligibilitySummary,
+      highlight: score >= tpl.minScore ? `Eligible based on indicative score ${score}` : `Typical guideline: score ${tpl.minScore}+`,
+    })),
+    loanApplications: (
+      db
+        .prepare(`SELECT * FROM loan_applications WHERE user_id = ? ORDER BY created_at DESC`)
+        .all(userId) as Array<any>
+    ).map((row) => ({
+      id: row.id,
+      offerId: row.offer_id,
+      lender: row.lender,
+      category: row.category,
+      applicantName: row.applicant_name,
+      employmentType: row.employment_type,
+      monthlyIncome: row.monthly_income,
+      requestedAmount: row.requested_amount,
+      tenureMonths: row.tenure_months,
+      indicativeRate: row.indicative_rate,
+      monthlyEmi: row.monthly_emi,
+      totalInterest: row.total_interest,
+      totalRepayment: row.total_repayment,
+      outstandingPrincipal: row.outstanding_principal,
+      repaymentStartDate: row.repayment_start_date,
+      nextInstalmentDate: row.next_instalment_date,
+      schedule: (() => {
+        try {
+          return JSON.parse(row.schedule_json || '[]');
+        } catch {
+          return [];
+        }
+      })(),
+      consentAccepted: Boolean(row.consent_accepted),
+      enquiryType: 'simulated_soft' as const,
+      status: row.status,
+      decisionNote: row.decision_note || undefined,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    })),
+    autopayMandates: (
+      db
+        .prepare(`SELECT * FROM autopay_mandates WHERE user_id = ? ORDER BY created_at DESC`)
+        .all(userId) as Array<any>
+    ).map((m) => {
+      const bank = bankRows.find((b) => b.id === m.bank_account_id);
+      return {
+        id: m.id,
+        category: m.category,
+        billerName: m.biller_name,
+        consumerNumber: m.consumer_number || '',
+        bankAccountId: m.bank_account_id,
+        bankLabel: bank ? `${bank.bank_name} ${bank.masked_account}` : 'Linked account',
+        amount: m.amount,
+        maxAmount: m.max_amount,
+        frequency: m.frequency,
+        startDate: m.start_date,
+        endDate: m.end_date || undefined,
+        nextRunDate: m.next_run_date,
+        status: m.status,
+        createdAt: m.created_at,
+        updatedAt: m.updated_at,
+      };
+    }),
+    autopayExecutions: (
+      db
+        .prepare(
+          `SELECT e.*, m.biller_name
+           FROM autopay_executions e
+           LEFT JOIN autopay_mandates m ON m.id = e.mandate_id
+           WHERE e.user_id = ?
+           ORDER BY e.created_at DESC
+           LIMIT 25`
+        )
+        .all(userId) as Array<any>
+    ).map((e) => ({
+      id: e.id,
+      mandateId: e.mandate_id,
+      billerName: e.biller_name || 'Autopay Mandate',
+      amount: e.amount,
+      status: e.status,
+      runDate: e.run_date,
+      referenceId: e.reference_id,
+      note: e.note || undefined,
+      createdAt: e.created_at,
+    })),
     transactions: txnRows.map((t) => ({
       id: t.id,
       title: t.title,
@@ -566,9 +671,10 @@ export function buildClientState(db: Database.Database, userId: string) {
       targetTab: n.target_tab || undefined,
       targetRoute: n.target_route_json ? JSON.parse(n.target_route_json) : undefined,
     })),
-    spinRemaining: user.spin_remaining,
-    scratchAvailable: Boolean(user.scratch_available),
+    spinRemaining: user.last_spin_date === getTodayIsoDate() ? 0 : 1,
+    scratchAvailable: user.last_scratch_date !== getTodayIsoDate(),
     lastRewardClaimedLabel: user.last_reward_label,
+    wheelSegments: REWARD_PROBABILITY_TABLE.map((s) => ({ id: s.id, label: s.label, coins: s.coins })),
     duesReadiness: readiness,
     cashbackOptimiser,
     cashbackMerchants: cashbackMerchants.map((m) => ({

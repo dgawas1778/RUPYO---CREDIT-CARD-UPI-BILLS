@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AlertTriangle, ArrowLeft, CheckCircle2, Plus, Send, ShieldCheck } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, CheckCircle2, Copy, Mail, Plus, Send, ShieldCheck } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { supportService } from '../../services/supportService';
 import type { SupportMessage, SupportTicket } from '../../types';
@@ -20,7 +20,7 @@ function formatTime(ts: number): string {
 }
 
 export const SupportChatScreen: React.FC<SupportChatScreenProps> = ({ initialTicketId }) => {
-  const { openRoute, showToast } = useApp();
+  const { state, openRoute, showToast } = useApp();
   const [ticket, setTicket] = useState<SupportTicket | null>(null);
   const [messages, setMessages] = useState<SupportMessage[]>([]);
   const [draft, setDraft] = useState('');
@@ -263,9 +263,49 @@ export const SupportChatScreen: React.FC<SupportChatScreenProps> = ({ initialTic
             )}
 
             {isEscalated && (
-              <div className="px-3.5 py-2.5 rounded-[12px] bg-[var(--rupyo-success-bg)] border border-[var(--rupyo-success)]/30 flex items-center gap-2 text-xs text-[var(--rupyo-text)]">
-                <CheckCircle2 className="w-4 h-4 text-[var(--rupyo-success)] shrink-0" />
-                <span>Escalation logged for {ticket?.id}. Full history and masked references preserved.</span>
+              <div className="p-3.5 rounded-[12px] bg-[var(--rupyo-success-bg)] border border-[var(--rupyo-success)]/30 space-y-2.5 text-xs text-[var(--rupyo-text)]">
+                <div className="flex items-start gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-[var(--rupyo-success)] shrink-0 mt-0.5" />
+                  <div className="space-y-1 min-w-0">
+                    <p className="font-semibold">Escalated to Tier-2 Support · {ticket?.id}</p>
+                    <p className="text-[var(--rupyo-muted)] leading-relaxed">
+                      Our AI assistant could not fully resolve your issue. Please contact Tier-2 support using the details below, quoting your ticket ID.
+                    </p>
+                  </div>
+                </div>
+                {state.supportEmailConfigured && state.supportEmail ? (
+                  <div className="pt-2 border-t border-[var(--rupyo-success)]/20 space-y-2">
+                    <p className="font-mono-tabular font-medium text-[var(--rupyo-text)] break-all">
+                      {state.supportEmail}
+                    </p>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(state.supportEmail || '');
+                          showToast('Support email copied', 'emerald');
+                        }}
+                        className="flex-1 min-h-[38px] px-3 rounded-lg bg-[var(--rupyo-surface)] border border-[var(--rupyo-border)] text-xs font-medium text-[var(--rupyo-text)] flex items-center justify-center gap-1.5"
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>Copy Email</span>
+                      </button>
+                      <a
+                        href={`mailto:${encodeURIComponent(state.supportEmail)}?subject=${encodeURIComponent(
+                          `RUPYO Support Escalation - ${ticket?.id || ''}`
+                        )}`}
+                        className="flex-1 min-h-[38px] px-3 rounded-lg btn-primary text-xs font-semibold flex items-center justify-center gap-1.5"
+                      >
+                        <Mail className="w-3.5 h-3.5" />
+                        <span>Open Email App</span>
+                      </a>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-[var(--rupyo-amber)] pt-1 border-t border-[var(--rupyo-success)]/20">
+                    Tier-2 support email is currently unavailable. Please keep ticket ID {ticket?.id} for follow-up.
+                  </p>
+                )}
               </div>
             )}
 

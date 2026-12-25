@@ -12,7 +12,7 @@ import {
   ShieldCheck,
   TrendingUp,
 } from 'lucide-react';
-import { motion } from 'motion/react';
+import { AnimatePresence, motion } from 'motion/react';
 import { MpinFlowSheet } from '../../components/common/MpinFlowSheet';
 import { PinInput } from '../../components/common/PinInput';
 import { SkeletonBlock } from '../../components/common/SkeletonLoader';
@@ -53,6 +53,7 @@ export const OnboardingFlow: React.FC = () => {
     updateUserProfile,
     toggleConsent,
     applyAuthenticatedSession,
+    openRoute,
     showToast,
   } = useApp();
 
@@ -62,7 +63,7 @@ export const OnboardingFlow: React.FC = () => {
 
   const [slideIndex, setSlideIndex] = useState(0);
   const [countryCode, setCountryCode] = useState('+91');
-  const [mobile, setMobile] = useState(state.userProfile.mobile || '9820451930');
+  const [mobile, setMobile] = useState('');
   const [otpStage, setOtpStage] = useState(false);
   const [otpSessionId, setOtpSessionId] = useState('');
   const [devOtpHint, setDevOtpHint] = useState<string | null>(null);
@@ -72,15 +73,15 @@ export const OnboardingFlow: React.FC = () => {
   const [signinMpinStage, setSigninMpinStage] = useState(false);
   const [signinMpin, setSigninMpin] = useState('');
 
-  const [fullName, setFullName] = useState(state.userProfile.fullName || 'Aarav Kulkarni');
-  const [email, setEmail] = useState(state.userProfile.email || 'aarav.kulkarni@example.in');
+  const [fullName, setFullName] = useState('');
+  const [email, setEmail] = useState('');
 
   const [newMpin, setNewMpin] = useState('');
   const [confirmMpin, setConfirmMpin] = useState('');
   const [biometricEnabled, setBiometricEnabled] = useState(false);
   const [biometricSupported, setBiometricSupported] = useState(false);
 
-  const [pan, setPan] = useState('ABCPK4821M');
+  const [pan, setPan] = useState('');
   const [bureauConsent, setBureauConsent] = useState(true);
   const [forceLowScore, setForceLowScore] = useState(false);
   const [inquiryResult, setInquiryResult] = useState<{ approved: boolean; score: number; reason: string } | null>(null);
@@ -268,28 +269,36 @@ export const OnboardingFlow: React.FC = () => {
     }, 950);
   };
 
-  const finalizeRegistration = async (lowScoreMode = false) => {
+  const finalizeRegistration = async (lowScoreMode = false, openBuilderAfter = false) => {
     setLoading(true);
     setErrorMsg('');
     try {
-      const mpinToSave = /^\d{4}$/.test(newMpin) ? newMpin : '2580';
-      const panToSave = /^[A-Z]{5}[0-9]{4}[A-Z]$/.test(pan.trim().toUpperCase())
-        ? pan.trim().toUpperCase()
-        : lowScoreMode
-        ? 'WAITL0712X'
-        : 'ABCPK4821M';
+      if (!/^\d{4}$/.test(newMpin) || newMpin !== confirmMpin) {
+        setErrorMsg('Please set and confirm a valid 4-digit MPIN.');
+        setLoading(false);
+        return;
+      }
+      const normalizedPan = pan.trim().toUpperCase();
+      if (!/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(normalizedPan)) {
+        setErrorMsg('Enter a valid 10-character PAN.');
+        setLoading(false);
+        return;
+      }
 
       const res = await authService.completeSignup({
         mobile,
-        fullName: fullName.trim() || 'Aarav Kulkarni',
-        email: email.trim() || 'aarav.kulkarni@example.in',
-        pan: panToSave,
-        mpin: mpinToSave,
+        fullName: fullName.trim(),
+        email: email.trim(),
+        pan: normalizedPan,
+        mpin: newMpin,
         confirmMpin,
         biometricEnabled,
         forceLowScore: lowScoreMode || forceLowScore,
       });
       applyAuthenticatedSession(res.token, res.state);
+      if (openBuilderAfter) {
+        openRoute({ view: 'credit-builder' }, 'home');
+      }
 
       if (biometricEnabled) {
         const reg = await authService.registerDeviceBiometric(mobile, fullName);
@@ -312,146 +321,223 @@ export const OnboardingFlow: React.FC = () => {
   };
 
   // SCR-01: Splash Screen
+  const transitionEase = [0.16, 1, 0.3, 1] as const;
+
   if (step === 'SCR-01') {
     return (
-      <div className="min-h-full flex flex-col items-center justify-between px-6 py-12 bg-[var(--rupyo-shell)] text-center">
-        <div />
+      <AnimatePresence mode="wait">
         <motion.div
-          initial={{ opacity: 0, scale: 0.94 }}
-          animate={{ opacity: 1, scale: 1 }}
-          transition={{ duration: 0.45 }}
-          className="flex flex-col items-center"
+          key="scr-01"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0, y: -12 }}
+          transition={{ duration: 0.35, ease: transitionEase }}
+          className="min-h-full flex flex-col items-center justify-between px-6 py-12 bg-[var(--rupyo-shell)] text-center"
         >
-          <div className="relative w-28 h-28 rounded-[26px] overflow-hidden border border-[var(--rupyo-border-strong)] shadow-[0_18px_48px_rgba(0,0,0,0.45)] bg-[#101010]">
-            <img src={RUPYO_APP_ICON_URL} alt="RUPYO App Icon" className="w-full h-full object-cover" />
-          </div>
-          <h1 className="mt-6 font-editorial text-[34px] tracking-[0.2em] text-[var(--rupyo-text)]">RUPYO</h1>
-          <p className="mt-2 text-xs text-[var(--rupyo-muted)] tracking-wide">
-            Credit, Payments &amp; Financial Command
-          </p>
-        </motion.div>
+          <div />
+          <motion.div
+            initial={{ opacity: 0, scale: 0.94, y: 8 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            transition={{ duration: 0.45, ease: transitionEase }}
+            className="flex flex-col items-center"
+          >
+            <div className="relative w-28 h-28 rounded-[26px] overflow-hidden shadow-[0_18px_48px_rgba(0,0,0,0.45)] bg-black">
+              <img src={RUPYO_APP_ICON_URL} alt="RUPYO App Icon" className="w-full h-full object-cover" />
+            </div>
+            <h1 className="mt-6 font-editorial text-[34px] tracking-[0.2em] text-[var(--rupyo-text)]">RUPYO</h1>
+            <p className="mt-2 text-xs text-[var(--rupyo-muted)] tracking-wide">
+              Cards, Bills &amp; Personal Finance
+            </p>
+          </motion.div>
 
-        <button
-          type="button"
-          onClick={() => setOnboardingStep('SCR-02')}
-          className="min-h-[48px] px-6 rounded-xl text-xs font-medium text-[var(--rupyo-muted)] hover:text-[var(--rupyo-text)] transition-colors"
-        >
-          Continue →
-        </button>
-      </div>
+          <button
+            type="button"
+            onClick={() => setOnboardingStep('SCR-02')}
+            className="min-h-[48px] px-6 rounded-xl text-xs font-medium text-[var(--rupyo-muted)] hover:text-[var(--rupyo-text)] transition-colors"
+          >
+            Continue →
+          </button>
+        </motion.div>
+      </AnimatePresence>
     );
   }
 
-  // SCR-02: Welcome Screen
+  // SCR-02: Redesigned Introductory Screen
   if (step === 'SCR-02') {
     const activeSlide = HERO_SLIDES[slideIndex];
     return (
-      <div className="min-h-full flex flex-col justify-between px-6 py-8 bg-[var(--rupyo-shell)]">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <img
-              src={RUPYO_APP_ICON_URL}
-              alt="RUPYO"
-              className="w-10 h-10 rounded-[12px] object-cover border border-[var(--rupyo-border)] bg-[#0A0A0A]"
-            />
-            <span className="text-base font-editorial tracking-[0.16em] text-[var(--rupyo-text)]">RUPYO</span>
+      <AnimatePresence mode="wait">
+        <motion.div
+          key="scr-02"
+          initial={{ opacity: 0, y: 16 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: -12 }}
+          transition={{ duration: 0.35, ease: transitionEase }}
+          className="min-h-full flex flex-col justify-between px-6 py-8 bg-[var(--rupyo-shell)]"
+        >
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2.5">
+              <img
+                src={RUPYO_APP_ICON_URL}
+                alt="RUPYO"
+                className="w-10 h-10 rounded-[12px] object-cover bg-black"
+              />
+              <span className="text-base font-editorial tracking-[0.16em] text-[var(--rupyo-text)]">RUPYO</span>
+            </div>
+            <span className="rupyo-label">Private Finance</span>
           </div>
-          <span className="rupyo-label">Personal Finance</span>
-        </div>
 
-        <div className="my-auto py-8 space-y-6">
-          <div className="space-y-3">
-            <p className="rupyo-label text-[var(--rupyo-accent)]">{activeSlide.kicker}</p>
-            <h1 className="font-editorial text-[32px] text-[var(--rupyo-text)] leading-[1.12] tracking-[-0.01em]">
-              {activeSlide.title}
-            </h1>
-            <p className="text-sm text-[var(--rupyo-muted)] leading-relaxed">{activeSlide.body}</p>
-          </div>
-
-          <div className="flex items-center gap-2 pt-1">
-            {HERO_SLIDES.map((s, idx) => (
-              <button
-                key={s.kicker}
-                type="button"
-                aria-label={`View slide ${idx + 1}`}
-                onClick={() => setSlideIndex(idx)}
-                className="min-h-[36px] flex items-center"
-              >
-                <span
-                  className={`h-1.5 rounded-full transition-all ${
-                    idx === slideIndex ? 'w-7 bg-[var(--rupyo-accent)]' : 'w-2 bg-[var(--rupyo-border-strong)]'
-                  }`}
-                />
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="space-y-3">
-          <button
-            type="button"
-            onClick={() => {
-              setAuthMode('signup');
-              setOtpStage(false);
-              setSigninMpinStage(false);
-              setErrorMsg('');
-              setOnboardingStep('SCR-03');
-            }}
-            className="w-full btn-primary flex items-center justify-center"
-          >
-            Become a Member
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setAuthMode('signin');
-              setOtpStage(false);
-              setSigninMpinStage(false);
-              setErrorMsg('');
-              setOnboardingStep('SCR-03');
-            }}
-            className="w-full btn-secondary flex items-center justify-center"
-          >
-            Sign In
-          </button>
-
-          <div className="pt-2 flex items-center justify-center gap-4 text-xs">
-            <button
-              type="button"
-              disabled={loading}
-              onClick={async () => {
-                setLoading(true);
-                try {
-                  const res = await authService.quickAccessMember('9820451930');
-                  applyAuthenticatedSession(res.token, res.state);
-                  showToast('Signed in to member account', 'emerald');
-                } catch (err) {
-                  showToast(err instanceof Error ? err.message : 'Unable to sign in', 'crimson');
-                } finally {
-                  setLoading(false);
-                }
-              }}
-              className="btn-tertiary min-h-[36px] hover:underline disabled:opacity-50"
+          <div className="my-auto py-6 space-y-6">
+            {/* Restrained editorial financial overview card */}
+            <motion.div
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.45, delay: 0.08, ease: transitionEase }}
+              className="rounded-2xl border border-[var(--rupyo-border)] bg-[var(--rupyo-surface)] p-5 space-y-4"
             >
-              Demo Vault
-            </button>
-            <span className="text-[var(--rupyo-border-strong)]" aria-hidden="true">·</span>
-            <button
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <p className="text-[11px] uppercase tracking-[0.14em] text-[var(--rupyo-muted)]">Unified Overview</p>
+                  <p className="font-editorial text-[26px] leading-tight text-[var(--rupyo-text)] mt-1">
+                    One calm place for every due.
+                  </p>
+                </div>
+                <span className="w-9 h-9 rounded-xl border border-[var(--rupyo-accent)]/35 bg-[var(--rupyo-accent)]/10 flex items-center justify-center shrink-0">
+                  <ShieldCheck className="w-4 h-4 text-[var(--rupyo-accent)]" />
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-3 pt-3 border-t border-[var(--rupyo-border)]">
+                <div>
+                  <p className="text-[11px] text-[var(--rupyo-muted)]">Credit Cards</p>
+                  <p className="text-xs font-semibold text-[var(--rupyo-text)] mt-0.5">Tracked</p>
+                </div>
+                <div>
+                  <p className="text-[11px] text-[var(--rupyo-muted)]">Bills &amp; EMIs</p>
+                  <p className="text-xs font-semibold text-[var(--rupyo-text)] mt-0.5">Categorised</p>
+                </div>
+                <div>
+                  <p className="text-[11px] text-[var(--rupyo-muted)]">Rewards</p>
+                  <p className="text-xs font-semibold text-[var(--rupyo-accent)] mt-0.5">Daily Perks</p>
+                </div>
+              </div>
+            </motion.div>
+
+            <AnimatePresence mode="wait">
+              <motion.div
+                key={activeSlide.kicker}
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                transition={{ duration: 0.26, ease: transitionEase }}
+                className="space-y-2.5"
+              >
+                <p className="rupyo-label text-[var(--rupyo-accent)]">{activeSlide.kicker}</p>
+                <h1 className="font-editorial text-[30px] text-[var(--rupyo-text)] leading-[1.12] tracking-[-0.01em] text-balance">
+                  {activeSlide.title}
+                </h1>
+                <p className="text-sm text-[var(--rupyo-muted)] leading-relaxed">{activeSlide.body}</p>
+              </motion.div>
+            </AnimatePresence>
+
+            <div className="flex items-center gap-2 pt-0.5">
+              {HERO_SLIDES.map((s, idx) => (
+                <button
+                  key={s.kicker}
+                  type="button"
+                  aria-label={`View slide ${idx + 1}`}
+                  onClick={() => setSlideIndex(idx)}
+                  className="min-h-[36px] flex items-center"
+                >
+                  <span
+                    className={`h-1.5 rounded-full transition-all duration-300 ${
+                      idx === slideIndex ? 'w-7 bg-[var(--rupyo-accent)]' : 'w-2 bg-[var(--rupyo-border-strong)]'
+                    }`}
+                  />
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-3">
+            <motion.button
+              whileTap={{ scale: 0.985 }}
+              transition={{ duration: 0.14 }}
               type="button"
               onClick={() => {
                 setAuthMode('signup');
-                setForceLowScore(true);
-                setPan('WAITL0712X');
-                setOnboardingStep('SCR-05');
+                setMobile('');
+                setFullName('');
+                setEmail('');
+                setPan('');
+                setOtp('');
+                setOtpStage(false);
+                setSigninMpinStage(false);
+                setErrorMsg('');
+                setOnboardingStep('SCR-03');
               }}
-              className="btn-tertiary min-h-[36px] hover:underline"
+              className="w-full btn-primary flex items-center justify-center"
             >
-              Credit Builder Track
-            </button>
+              Become a Member
+            </motion.button>
+
+            <motion.button
+              whileTap={{ scale: 0.985 }}
+              transition={{ duration: 0.14 }}
+              type="button"
+              onClick={() => {
+                setAuthMode('signin');
+                setMobile('');
+                setOtp('');
+                setOtpStage(false);
+                setSigninMpinStage(false);
+                setErrorMsg('');
+                setOnboardingStep('SCR-03');
+              }}
+              className="w-full btn-secondary flex items-center justify-center"
+            >
+              Sign In
+            </motion.button>
+
+            <div className="pt-2 flex items-center justify-center gap-4 text-xs">
+              <button
+                type="button"
+                disabled={loading}
+                onClick={async () => {
+                  setLoading(true);
+                  try {
+                    const res = await authService.quickAccessMember('9820451930');
+                    applyAuthenticatedSession(res.token, res.state);
+                    showToast('Signed in to Demo Vault', 'emerald');
+                  } catch (err) {
+                    showToast(err instanceof Error ? err.message : 'Unable to sign in', 'crimson');
+                  } finally {
+                    setLoading(false);
+                  }
+                }}
+                className="btn-tertiary min-h-[36px] hover:underline disabled:opacity-50"
+              >
+                Demo Vault
+              </button>
+              <span className="text-[var(--rupyo-border-strong)]" aria-hidden="true">·</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthMode('signup');
+                  setMobile('');
+                  setFullName('');
+                  setEmail('');
+                  setPan('');
+                  setForceLowScore(true);
+                  setOnboardingStep('SCR-03');
+                }}
+                className="btn-tertiary min-h-[36px] hover:underline"
+              >
+                Credit Builder
+              </button>
+            </div>
           </div>
-        </div>
-      </div>
+        </motion.div>
+      </AnimatePresence>
     );
   }
 
@@ -547,19 +633,26 @@ export const OnboardingFlow: React.FC = () => {
     if (otpStage) {
       const maskedDisplay = `${countryCode} ${mobile.slice(0, 2)}•••• ${mobile.slice(-3)}`;
       return (
-        <div className="min-h-full flex flex-col justify-between px-6 py-6 bg-[var(--rupyo-shell)]">
-          <div className="space-y-6">
+        <motion.div
+          key="scr-03-otp"
+          initial={{ opacity: 0, x: 14 }}
+          animate={{ opacity: 1, x: 0 }}
+          exit={{ opacity: 0, x: -12 }}
+          transition={{ duration: 0.28, ease: transitionEase }}
+          className="min-h-full flex flex-col justify-between gap-8 px-6 py-6 bg-[var(--rupyo-shell)]"
+        >
+          <div className="space-y-8">
             {renderStepHeader(
-              'OTP Verification',
-              `A 6-digit OTP has been generated for ${maskedDisplay}.`,
+              'Verify OTP',
+              `Enter the 6-digit code generated for ${maskedDisplay}.`,
               'SCR-02'
             )}
 
-            <div className="space-y-4">
+            <div className="space-y-6">
               <PinInput length={6} value={otp} onChange={setOtp} label="6-digit OTP" />
               {errorMsg && <p className="text-xs text-[var(--rupyo-crimson)]">{errorMsg}</p>}
 
-              <div className="flex items-center justify-between text-xs text-[var(--rupyo-muted)]">
+              <div className="flex items-center justify-between text-xs text-[var(--rupyo-muted)] pt-1">
                 <span>
                   {resendTimer > 0 ? `Resend in ${resendTimer}s · Expires in 5 min` : 'Code expires in 5 minutes'}
                 </span>
@@ -574,19 +667,19 @@ export const OnboardingFlow: React.FC = () => {
               </div>
 
               {otpAuthMode === 'development' && devOtpHint && (
-                <div className="px-3.5 py-2.5 rounded-[12px] bg-[var(--rupyo-amber-bg)] border border-[var(--rupyo-amber)]/30 flex items-center justify-between gap-3">
+                <div className="px-3.5 py-3 rounded-[12px] bg-[var(--rupyo-amber-bg)] border border-[var(--rupyo-amber)]/30 flex items-center justify-between gap-3">
                   <div className="min-w-0">
                     <p className="text-[11px] font-semibold text-[var(--rupyo-amber)]">
-                      Development-only code
+                      Verification code (preview)
                     </p>
-                    <p className="text-sm font-semibold tabular-nums tracking-[0.16em] text-[var(--rupyo-text)]">
+                    <p className="text-sm font-semibold tabular-nums tracking-[0.16em] text-[var(--rupyo-text)] mt-0.5">
                       {devOtpHint}
                     </p>
                   </div>
                   <button
                     type="button"
                     onClick={() => setOtp(devOtpHint)}
-                    className="min-h-[34px] px-3 rounded-lg bg-[var(--rupyo-surface)] border border-[var(--rupyo-border)] text-xs font-semibold text-[var(--rupyo-text)] shrink-0"
+                    className="min-h-[36px] px-3 rounded-lg bg-[var(--rupyo-surface)] border border-[var(--rupyo-border)] text-xs font-semibold text-[var(--rupyo-text)] shrink-0"
                   >
                     Fill
                   </button>
@@ -595,28 +688,37 @@ export const OnboardingFlow: React.FC = () => {
             </div>
           </div>
 
-          <button
-            type="button"
-            disabled={loading || otp.length !== 6}
-            onClick={handleVerifyOtp}
-            className="w-full btn-primary disabled:opacity-45"
-          >
-            {loading ? 'Verifying...' : 'Verify & Continue'}
-          </button>
-        </div>
+          <div className="pt-4">
+            <button
+              type="button"
+              disabled={loading || otp.length !== 6}
+              onClick={handleVerifyOtp}
+              className="w-full btn-primary disabled:opacity-45"
+            >
+              {loading ? 'Verifying...' : 'Verify & Continue'}
+            </button>
+          </div>
+        </motion.div>
       );
     }
 
     return (
-      <div className="min-h-full flex flex-col justify-between gap-5 px-6 py-6 bg-[var(--rupyo-shell)]">
-        <div className="space-y-6">
+      <motion.div
+        key="scr-03-mobile"
+        initial={{ opacity: 0, x: 14 }}
+        animate={{ opacity: 1, x: 0 }}
+        exit={{ opacity: 0, x: -12 }}
+        transition={{ duration: 0.28, ease: transitionEase }}
+        className="min-h-full flex flex-col justify-between gap-8 px-6 py-6 bg-[var(--rupyo-shell)]"
+      >
+        <div className="space-y-8">
           {renderStepHeader(
             authMode === 'signin' ? 'Sign in' : 'Create your account',
             'Enter your mobile number to continue.',
             'SCR-02'
           )}
 
-          <div className="space-y-2.5">
+          <div className="space-y-3 pt-1">
             <label className="block text-xs font-medium text-[var(--rupyo-muted)]" htmlFor="mobile-input">
               Mobile Number
             </label>
@@ -639,23 +741,25 @@ export const OnboardingFlow: React.FC = () => {
                   setMobile(e.target.value.replace(/\D/g, '').slice(0, 10));
                   setErrorMsg('');
                 }}
-                placeholder="9820451930"
+                placeholder="Enter 10-digit mobile"
                 className="rupyo-input flex-1 min-w-0 text-base tabular-nums"
               />
             </div>
-            {errorMsg && <p className="text-xs text-[var(--rupyo-crimson)]">{errorMsg}</p>}
+            {errorMsg && <p className="text-xs text-[var(--rupyo-crimson)] pt-1">{errorMsg}</p>}
           </div>
         </div>
 
-        <button
-          type="button"
-          disabled={loading || mobile.length !== 10}
-          onClick={handleSendOtp}
-          className="w-full mt-5 btn-primary disabled:opacity-45"
-        >
-          {loading ? 'Sending code...' : 'Continue'}
-        </button>
-      </div>
+        <div className="pt-4">
+          <button
+            type="button"
+            disabled={loading || mobile.length !== 10}
+            onClick={handleSendOtp}
+            className="w-full btn-primary disabled:opacity-45"
+          >
+            {loading ? 'Sending code...' : 'Continue'}
+          </button>
+        </div>
+      </motion.div>
     );
   }
 
@@ -683,14 +787,14 @@ export const OnboardingFlow: React.FC = () => {
                   setFullName(e.target.value);
                   setErrorMsg('');
                 }}
-                placeholder="Aarav Kulkarni"
+                placeholder="Enter your full name"
                 className="w-full min-h-[50px] px-4 rounded-xl bg-[var(--rupyo-surface)] border border-[var(--rupyo-border)] text-sm text-[var(--rupyo-text)] focus:outline-none focus:border-[var(--rupyo-accent)]"
               />
             </div>
 
             <div className="space-y-1.5">
               <label className="block text-xs font-medium text-[var(--rupyo-muted)]" htmlFor="email-input">
-                Primary Email Address
+                Email Address
               </label>
               <input
                 id="email-input"
@@ -700,7 +804,7 @@ export const OnboardingFlow: React.FC = () => {
                   setEmail(e.target.value);
                   setErrorMsg('');
                 }}
-                placeholder="aarav.kulkarni@example.in"
+                placeholder="Enter your email address"
                 className="w-full min-h-[50px] px-4 rounded-xl bg-[var(--rupyo-surface)] border border-[var(--rupyo-border)] text-sm text-[var(--rupyo-text)] focus:outline-none focus:border-[var(--rupyo-accent)]"
               />
             </div>
@@ -1014,22 +1118,22 @@ export const OnboardingFlow: React.FC = () => {
           <button
             type="button"
             disabled={loading}
-            onClick={() => finalizeRegistration(true)}
+            onClick={() => finalizeRegistration(true, true)}
             className="w-full min-h-[50px] rounded-xl btn-primary font-semibold text-sm disabled:opacity-50"
           >
-            {loading ? 'Activating Builder Track...' : 'Enter Credit Builder Programme'}
+            {loading ? 'Opening Credit Builder...' : 'Enter Credit Builder Programme'}
           </button>
           <button
             type="button"
             onClick={() => {
-              setPan('ABCPK4821M');
+              setPan('');
               setForceLowScore(false);
               setInquiryResult(null);
               setOnboardingStep('SCR-05');
             }}
             className="w-full min-h-[48px] rounded-xl bg-[var(--rupyo-surface)] border border-[var(--rupyo-border)] text-sm font-medium text-[var(--rupyo-text)]"
           >
-            Re-check with Sample PAN (750+)
+            Re-check Eligibility
           </button>
         </div>
       </div>

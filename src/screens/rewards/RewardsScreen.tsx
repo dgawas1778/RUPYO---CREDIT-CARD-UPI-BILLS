@@ -7,14 +7,9 @@ import { BrandVoucher } from '../../types';
 import { formatINR } from '../../utils/formatters';
 import { t } from '../../utils/i18n';
 
-const SPIN_SEGMENTS = [
-  { label: '500 Coins', coins: 500, color: '#1F1E1C' },
-  { label: '1,500 Coins', coins: 1500, color: '#2B261C' },
-  { label: '250 Coins', coins: 250, color: '#191919' },
-  { label: '2,500 Coins', coins: 2500, color: '#26231D' },
-  { label: '750 Coins', coins: 750, color: '#201F1C' },
-  { label: '5,000 Jackpot', coins: 5000, color: '#332C1D' },
-];
+import { REWARD_PROBABILITY_TABLE } from '../../../shared/financeCatalog';
+
+const WHEEL_COLORS = ['#1C1B19', '#2A251B', '#181818', '#26221B', '#1F1E1B', '#2C261B', '#23201A', '#332C1D'];
 
 const VOUCHER_CATEGORIES = ['All', 'Shopping', 'Fitness', 'Dining', 'Travel', 'Entertainment'] as const;
 
@@ -25,13 +20,23 @@ export const RewardsScreen: React.FC = () => {
   const [gameMode, setGameMode] = useState<'spin' | 'scratch'>('spin');
   const [spinning, setSpinning] = useState(false);
   const [rotation, setRotation] = useState(0);
-  const [spinPrize, setSpinPrize] = useState<string | null>(null);
+  const [spinPrize, setSpinPrize] = useState<{ label: string; coins: number } | null>(null);
+  const [scratchResult, setScratchResult] = useState<{ label: string; coins: number } | null>(null);
   const [withdrawing, setWithdrawing] = useState(false);
 
   const [scratchedPct, setScratchedPct] = useState(0);
   const [scratchRevealed, setScratchRevealed] = useState(!state.scratchAvailable);
   const scratchCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const isDrawingRef = useRef(false);
+
+  const wheelSegments = (state.wheelSegments && state.wheelSegments.length > 0
+    ? state.wheelSegments
+    : REWARD_PROBABILITY_TABLE
+  ).map((seg, i) => ({
+    ...seg,
+    shortLabel: seg.coins === 0 ? 'Try Again' : `${seg.coins} C`,
+    color: WHEEL_COLORS[i % WHEEL_COLORS.length],
+  }));
 
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<(typeof VOUCHER_CATEGORIES)[number]>('All');
@@ -56,15 +61,22 @@ export const RewardsScreen: React.FC = () => {
       return;
     }
 
-    const sliceDeg = 360 / SPIN_SEGMENTS.length;
+    const sliceDeg = 360 / wheelSegments.length;
     const targetSliceCenter = res.chosenIdx * sliceDeg + sliceDeg / 2;
     const nextRot = rotation + 1440 + (360 - targetSliceCenter - (rotation % 360));
     setRotation(nextRot);
 
     setTimeout(() => {
       setSpinning(false);
-      setSpinPrize(res.prize.label);
+      setSpinPrize({ label: res.prize.label, coins: res.prize.coins });
     }, 2600);
+  };
+
+  const revealScratchOutcome = async () => {
+    const res = await claimScratchReward();
+    if (res) {
+      setScratchResult({ label: res.label, coins: res.coins });
+    }
   };
 
   const handleScratchMove = (clientX: number, clientY: number) => {
@@ -86,7 +98,7 @@ export const RewardsScreen: React.FC = () => {
       const next = Math.min(100, prev + 7);
       if (next >= 55 && !scratchRevealed) {
         setScratchRevealed(true);
-        void claimScratchReward();
+        void revealScratchOutcome();
       }
       return next;
     });
@@ -96,7 +108,7 @@ export const RewardsScreen: React.FC = () => {
     if (scratchRevealed || !state.scratchAvailable) return;
     setScratchRevealed(true);
     setScratchedPct(100);
-    void claimScratchReward();
+    void revealScratchOutcome();
   };
 
   const selectedVoucherState = activeVoucher
@@ -210,8 +222,8 @@ export const RewardsScreen: React.FC = () => {
           <div className="min-w-0">
             <p className="text-sm font-medium text-[var(--rupyo-text)]">Member Bonus</p>
             <p className="text-xs text-[var(--rupyo-muted)] truncate">
-              {state.spinRemaining} {state.spinRemaining === 1 ? 'spin' : 'spins'} ·{' '}
-              {state.scratchAvailable ? '1 scratch card ready' : 'Scratch card claimed'}
+              {state.spinRemaining > 0 ? '1 daily spin ready' : 'Daily spin used'} ·{' '}
+              {state.scratchAvailable ? '1 daily scratch card ready' : 'Daily card used'}
             </p>
           </div>
         </div>
@@ -361,21 +373,21 @@ export const RewardsScreen: React.FC = () => {
                   className="w-52 h-52 rounded-full border-4 border-[var(--rupyo-border)] shadow-xl overflow-hidden relative bg-[#161616]"
                 >
                   <svg viewBox="0 0 200 200" className="w-full h-full">
-                    {SPIN_SEGMENTS.map((seg, i) => {
-                      const angle = (360 / SPIN_SEGMENTS.length) * i - 90;
-                      const nextAngle = angle + 360 / SPIN_SEGMENTS.length;
+                    {wheelSegments.map((seg, i) => {
+                      const angle = (360 / wheelSegments.length) * i - 90;
+                      const nextAngle = angle + 360 / wheelSegments.length;
                       const rad1 = (angle * Math.PI) / 180;
                       const rad2 = (nextAngle * Math.PI) / 180;
                       const x1 = 100 + 100 * Math.cos(rad1);
                       const y1 = 100 + 100 * Math.sin(rad1);
                       const x2 = 100 + 100 * Math.cos(rad2);
                       const y2 = 100 + 100 * Math.sin(rad2);
-                      const midAngle = angle + 360 / SPIN_SEGMENTS.length / 2;
+                      const midAngle = angle + 360 / wheelSegments.length / 2;
                       const midRad = (midAngle * Math.PI) / 180;
-                      const tx = 100 + 62 * Math.cos(midRad);
-                      const ty = 100 + 62 * Math.sin(midRad);
+                      const tx = 100 + 64 * Math.cos(midRad);
+                      const ty = 100 + 64 * Math.sin(midRad);
                       return (
-                        <g key={seg.label}>
+                        <g key={seg.id || seg.label}>
                           <path
                             d={`M 100 100 L ${x1} ${y1} A 100 100 0 0 1 ${x2} ${y2} Z`}
                             fill={seg.color}
@@ -385,14 +397,14 @@ export const RewardsScreen: React.FC = () => {
                           <text
                             x={tx}
                             y={ty}
-                            fill="#F5F3EF"
-                            fontSize="9"
+                            fill={seg.coins === 0 ? '#A5A097' : '#F5F3EF'}
+                            fontSize="8.5"
                             fontWeight="600"
                             textAnchor="middle"
                             dominantBaseline="middle"
                             transform={`rotate(${midAngle + 90}, ${tx}, ${ty})`}
                           >
-                            {seg.label}
+                            {seg.shortLabel}
                           </text>
                         </g>
                       );
@@ -403,10 +415,20 @@ export const RewardsScreen: React.FC = () => {
               </div>
 
               {spinPrize && (
-                <p className="text-xs font-semibold text-[var(--rupyo-success)]">
-                  Won {spinPrize}! Credited to your RUPYO Coins balance.
+                <p
+                  className={`text-xs font-semibold text-center ${
+                    spinPrize.coins > 0 ? 'text-[var(--rupyo-success)]' : 'text-[var(--rupyo-muted)]'
+                  }`}
+                >
+                  {spinPrize.coins > 0
+                    ? `Won ${spinPrize.label}! Credited to your RUPYO Coins balance.`
+                    : 'Better luck next time. Come back tomorrow for your next spin.'}
                 </p>
               )}
+
+              <p className="text-[11px] text-[var(--rupyo-muted)] text-center">
+                Limit: 1 spin per day · Rewards up to 500 coins (odds include Better Luck Next Time).
+              </p>
 
               <button
                 type="button"
@@ -419,8 +441,8 @@ export const RewardsScreen: React.FC = () => {
                   {spinning
                     ? 'Spinning Wheel...'
                     : state.spinRemaining > 0
-                    ? `Spin Now (${state.spinRemaining} left)`
-                    : 'All Spins Claimed'}
+                    ? 'Spin Daily Wheel (1 left)'
+                    : 'Daily Spin Used — Try Tomorrow'}
                 </span>
               </button>
             </div>
@@ -428,9 +450,23 @@ export const RewardsScreen: React.FC = () => {
             <div className="space-y-3">
               <div className="relative h-36 rounded-2xl overflow-hidden border border-[#3C372D] bg-gradient-to-br from-[#262219] to-[#141310] text-[#F5F3EF] flex flex-col items-center justify-center text-center p-4 select-none">
                 <Gift className="w-8 h-8 text-[#D6C28A] mb-1.5" strokeWidth={1.5} />
-                <p className="text-lg font-semibold font-mono-tabular">+1,000 Bonus Coins</p>
+                <p className="text-lg font-semibold font-mono-tabular">
+                  {scratchResult
+                    ? scratchResult.coins > 0
+                      ? `+${scratchResult.coins} Coins`
+                      : 'Better Luck Next Time'
+                    : state.scratchAvailable
+                    ? 'Daily Scratch Card'
+                    : 'Claimed for Today'}
+                </p>
                 <p className="text-xs text-[#D6C28A]">
-                  {scratchRevealed ? 'Credited to your balance!' : 'Mystery Member Reward'}
+                  {scratchResult
+                    ? scratchResult.coins > 0
+                      ? 'Credited to your RUPYO Coins balance'
+                      : 'Try again tomorrow for another chance'
+                    : scratchRevealed
+                    ? 'Come back tomorrow for your next card'
+                    : 'Reveal up to 500 RUPYO Coins'}
                 </p>
 
                 {!scratchRevealed && state.scratchAvailable && (

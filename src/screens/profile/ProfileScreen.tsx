@@ -17,7 +17,6 @@ import {
   Smartphone,
   Sun,
   Trash2,
-  Upload,
   User,
 } from 'lucide-react';
 import { BottomSheet } from '../../components/common/BottomSheet';
@@ -234,7 +233,12 @@ export const ProfileScreen: React.FC = () => {
         </h2>
         <NeoCard className="p-4 space-y-4">
           <div className="flex items-center gap-3.5">
-            <div className="w-14 h-14 rounded-2xl neo-inset border border-[var(--rupyo-border)] overflow-hidden flex items-center justify-center shrink-0">
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              aria-label={state.userProfile.avatarUrl ? 'Change profile photo' : 'Upload profile photo'}
+              className="group relative w-16 h-16 rounded-2xl neo-inset border border-[var(--rupyo-border)] hover:border-[var(--rupyo-accent)] overflow-hidden flex items-center justify-center shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-[var(--rupyo-accent)]"
+            >
               {state.userProfile.avatarUrl ? (
                 <img
                   src={state.userProfile.avatarUrl}
@@ -244,7 +248,10 @@ export const ProfileScreen: React.FC = () => {
               ) : (
                 <User className="w-6 h-6 text-[var(--rupyo-muted)]" strokeWidth={1.65} />
               )}
-            </div>
+              <span className="absolute bottom-0 inset-x-0 py-0.5 bg-black/55 text-[#F5F3EF] flex items-center justify-center">
+                <Camera className="w-3 h-3" />
+              </span>
+            </button>
             <div className="min-w-0 flex-1">
               <p className="font-editorial text-[21px] leading-tight text-[var(--rupyo-text)] truncate">{state.userProfile.fullName}</p>
               <p className="text-xs font-mono-tabular text-[var(--rupyo-text-secondary)] mt-1">
@@ -315,26 +322,18 @@ export const ProfileScreen: React.FC = () => {
             className="hidden"
           />
 
-          <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className="flex-1 min-h-[40px] px-3 rounded-xl bg-[var(--rupyo-inset)] border border-[var(--rupyo-border)] text-xs font-medium text-[var(--rupyo-text)] flex items-center justify-center gap-1.5"
-            >
-              <Upload className="w-3.5 h-3.5 text-[var(--rupyo-muted)]" />
-              <span>{state.userProfile.avatarUrl ? 'Change Photo' : 'Upload Photo'}</span>
-            </button>
-            {state.userProfile.avatarUrl && (
+          {state.userProfile.avatarUrl && (
+            <div className="flex justify-end">
               <button
                 type="button"
                 onClick={() => void removeAvatar()}
-                className="min-h-[40px] px-3.5 rounded-xl bg-[var(--rupyo-crimson-bg)] border border-[var(--rupyo-crimson)]/35 text-xs font-medium text-[var(--rupyo-crimson)] flex items-center justify-center gap-1.5"
+                className="min-h-[36px] px-3 rounded-xl bg-[var(--rupyo-crimson-bg)] border border-[var(--rupyo-crimson)]/35 text-xs font-medium text-[var(--rupyo-crimson)] flex items-center justify-center gap-1.5"
               >
                 <Trash2 className="w-3.5 h-3.5" />
-                <span>Remove</span>
+                <span>Remove Photo</span>
               </button>
-            )}
-          </div>
+            </div>
+          )}
         </NeoCard>
       </section>
 
@@ -696,7 +695,7 @@ export const ProfileScreen: React.FC = () => {
           {emailOtpMode === 'development' && emailDevOtp && (
             <div className="p-3 rounded-xl bg-[var(--rupyo-accent-bg)] border border-[var(--rupyo-accent)]/35 space-y-1">
               <p className="text-[11px] font-medium text-[var(--rupyo-accent)]">
-                Development Verification Mode (Academic MVP)
+                Development Verification Mode
               </p>
               <p className="text-xs text-[var(--rupyo-text)]">
                 Email OTP: <strong className="font-mono-tabular tracking-widest">{emailDevOtp}</strong>

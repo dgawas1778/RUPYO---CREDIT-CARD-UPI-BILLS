@@ -2,12 +2,13 @@ import React, { useMemo, useState } from 'react';
 import {
   BadgePercent,
   Building,
+  RefreshCw,
   Search,
   Send,
   Settings2,
   SlidersHorizontal,
 } from 'lucide-react';
-import { AuthorizationSheet } from '../../components/common/AuthorizationSheet';
+import { AuthorizationSheet, AuthorizedGrantPayload } from '../../components/common/AuthorizationSheet';
 import { BottomSheet } from '../../components/common/BottomSheet';
 import { NeoCard } from '../../components/common/NeoCard';
 import { PaymentResultView } from '../../components/common/PaymentResultView';
@@ -56,6 +57,7 @@ export const PayScreen: React.FC = () => {
     payViewMode,
     setPayViewMode,
     setActiveTab,
+    openRoute,
     replaceServerState,
     checkPendingTransactionStatus,
     setPrimaryBank,
@@ -147,8 +149,12 @@ export const PayScreen: React.FC = () => {
     clearPaymentResult();
   };
 
-  const handleExecuteUpi = async () => {
+  const handleExecuteUpi = async (grant?: AuthorizedGrantPayload) => {
     if (!recipient || submittingRef.current || isProcessing) return;
+    if (!grant?.authGrantId) {
+      showToast('Payment authorization is required before submitting.', 'crimson');
+      return;
+    }
     const checked = validateUpiAmountInput(amount);
     if (!checked.valid || checked.normalizedAmount === undefined) {
       showToast(checked.error || 'Please enter a valid payment amount.', 'amber');
@@ -179,6 +185,8 @@ export const PayScreen: React.FC = () => {
           sourceBankId: selectedSourceBank?.id || '',
           amount: rawValidatedAmount,
           idempotencyKey,
+          authGrantId: grant.authGrantId,
+          authMethod: grant.authMethod,
         }),
       onStateUpdate: replaceServerState,
     });
@@ -193,14 +201,24 @@ export const PayScreen: React.FC = () => {
             {state.bankAccounts.find((b) => b.isPrimary)?.vpa || 'aarav.k@rupyo'}
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => setUpiManageOpen(true)}
-          className="min-h-[40px] px-3 rounded-xl bg-[var(--rupyo-surface)] border border-[var(--rupyo-border)] text-xs font-medium text-[var(--rupyo-text)] flex items-center gap-1.5 hover:border-[var(--rupyo-border-strong)] transition-colors"
-        >
-          <Settings2 className="w-3.5 h-3.5 text-[var(--rupyo-muted)]" />
-          <span>Manage UPI</span>
-        </button>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => openRoute({ view: 'autopay' })}
+            className="min-h-[40px] px-2.5 rounded-xl bg-[var(--rupyo-surface)] border border-[var(--rupyo-border)] text-xs font-medium text-[var(--rupyo-text)] flex items-center gap-1.5 hover:border-[var(--rupyo-border-strong)] transition-colors"
+          >
+            <RefreshCw className="w-3.5 h-3.5 text-[var(--rupyo-accent)]" />
+            <span>Autopay</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setUpiManageOpen(true)}
+            className="min-h-[40px] px-2.5 rounded-xl bg-[var(--rupyo-surface)] border border-[var(--rupyo-border)] text-xs font-medium text-[var(--rupyo-text)] flex items-center gap-1.5 hover:border-[var(--rupyo-border-strong)] transition-colors"
+          >
+            <Settings2 className="w-3.5 h-3.5 text-[var(--rupyo-muted)]" />
+            <span>Manage</span>
+          </button>
+        </div>
       </div>
 
       <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[var(--rupyo-inset)] border border-[var(--rupyo-border)]">
@@ -599,6 +617,13 @@ export const PayScreen: React.FC = () => {
         amount={amountValidation.valid && amountValidation.normalizedAmount ? amountValidation.normalizedAmount : 0}
         title={`Pay ${recipient?.name || ''}`}
         subtitle={recipient?.vpa || ''}
+        paymentMethod="UPI"
+        bankLabel={
+          selectedSourceBank
+            ? `${selectedSourceBank.bankName} ${selectedSourceBank.maskedAccount} · ${selectedSourceBank.vpa}`
+            : undefined
+        }
+        beneficiaryName={recipient?.name}
         onAuthorized={handleExecuteUpi}
       />
 

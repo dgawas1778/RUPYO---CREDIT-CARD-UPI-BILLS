@@ -1,8 +1,8 @@
 import { DEFAULT_DEMO_ELIGIBLE_SCORE } from '../../shared/demoScore';
 import { AppState } from '../types';
 
-export const RUPYO_APP_ICON_URL = '/assets/aistudio/RUPYO_b23b0d5c.png';
-export const RUPYO_PRIMARY_LOGO_URL = '/assets/aistudio/RUPYO__PRIMARY__90b25893.png';
+export const RUPYO_APP_ICON_URL = '/assets/aistudio/RUPYO_548bcd22.png';
+export const RUPYO_PRIMARY_LOGO_URL = '/assets/aistudio/RUPYO_548bcd22.png';
 export const REWARD_BANNER_URL = '/src/assets/images/reward_hero_banner_1796632383302.jpg';
 
 // Empty pre-authentication shell state. Zero sensitive PAN, MPIN, card numbers, or tokens are kept in browser defaults.

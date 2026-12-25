@@ -17,6 +17,7 @@ import {
   Plus,
   ReceiptText,
   RefreshCw,
+  Search,
   Shield,
   ShieldCheck,
   Smartphone,
@@ -25,11 +26,23 @@ import {
   Wifi,
   Zap,
 } from 'lucide-react';
+import {
+  CORE_BILL_CATEGORIES,
+  DirectoryGroup,
+  EMI_CATEGORY_CONFIGS,
+  EmiLoanCategory,
+  EXPANDED_DIRECTORY,
+  LOAN_OFFER_TEMPLATES,
+  ExpandedLoanOfferTemplate,
+  calculateAmortization,
+} from '../../../shared/financeCatalog';
 import { AddCardSheet } from '../../components/cards/AddCardSheet';
+import { LoanApplicationSheet } from '../../components/cards/LoanApplicationSheet';
 import { RemoveCardSheet } from '../../components/cards/RemoveCardSheet';
-import { AuthorizationSheet } from '../../components/common/AuthorizationSheet';
+import { AuthorizationSheet, AuthorizedGrantPayload } from '../../components/common/AuthorizationSheet';
 import { BottomSheet } from '../../components/common/BottomSheet';
 import { NeoCard } from '../../components/common/NeoCard';
+import { OrdinaryPaymentMethod, PaymentMethodPicker } from '../../components/common/PaymentMethodPicker';
 import { PaymentResultView } from '../../components/common/PaymentResultView';
 import { SkeletonCardList } from '../../components/common/SkeletonLoader';
 import { useApp } from '../../context/AppContext';
@@ -128,13 +141,18 @@ export const CardsScreen: React.FC = () => {
   // Root Segmented Tab State
   const [vaultTab, setVaultTab] = useState<'cards' | 'bills' | 'loans'>('cards');
   const [showAllBills, setShowAllBills] = useState(false);
+  const [directoryOpen, setDirectoryOpen] = useState(false);
+  const [directoryQuery, setDirectoryQuery] = useState('');
+  const [directoryGroup, setDirectoryGroup] = useState<'All' | DirectoryGroup>('All');
 
   // Bill Payment State
   const [billCategory, setBillCategory] = useState<BillCategory>('Credit Card');
   const [loansSubTab, setLoansSubTab] = useState<'emi' | 'offers'>('emi');
-  const [loanCalcAmount, setLoanCalcAmount] = useState<number>(200000);
-  const [loanCalcTenure, setLoanCalcTenure] = useState<number>(12);
-  const [appliedLoanId, setAppliedLoanId] = useState<string | null>(null);
+  const [emiCategory, setEmiCategory] = useState<EmiLoanCategory>('Personal Loan');
+  const [loanCalcAmount, setLoanCalcAmount] = useState<number>(EMI_CATEGORY_CONFIGS['Personal Loan'].defaultAmount);
+  const [loanCalcRate, setLoanCalcRate] = useState<number>(EMI_CATEGORY_CONFIGS['Personal Loan'].defaultRate);
+  const [loanCalcTenure, setLoanCalcTenure] = useState<number>(EMI_CATEGORY_CONFIGS['Personal Loan'].defaultTenureMonths);
+  const [selectedLoanOffer, setSelectedLoanOffer] = useState<ExpandedLoanOfferTemplate | null>(null);
 
   const [billerName, setBillerName] = useState<string>('HDFC Bank');
   const [consumerNumber, setConsumerNumber] = useState<string>('KA-BLR-88291');
@@ -143,7 +161,7 @@ export const CardsScreen: React.FC = () => {
   const [fetchedBill, setFetchedBill] = useState<FetchedBill | null>(null);
   const [fetchingBill, setFetchingBill] = useState(false);
   const [customAmount, setCustomAmount] = useState<string>('');
-  const [paymentMethod, setPaymentMethod] = useState<'UPI' | 'NetBanking' | 'Debit Card' | 'Autopay'>('UPI');
+  const [paymentMethod, setPaymentMethod] = useState<OrdinaryPaymentMethod>('UPI');
   const [sourceBankId, setSourceBankId] = useState<string>(
     state.bankAccounts.find((b) => b.isPrimary && b.accountType === 'Savings')?.id ||
       state.bankAccounts[0]?.id ||
@@ -400,8 +418,12 @@ export const CardsScreen: React.FC = () => {
     });
   };
 
-  const handleAuthorizeBillPayment = async () => {
+  const handleAuthorizeBillPayment = async (grant?: AuthorizedGrantPayload) => {
     if (submittingRef.current || isProcessing) return;
+    if (!grant?.authGrantId) {
+      showToast('Payment authorization is required before submitting.', 'crimson');
+      return;
+    }
     if (billCategory === 'Credit Card' && activeCardStatus && !activeCardStatus.canPay) {
       showToast(activeCardStatus.blockedReason || 'Payment unavailable for this card.', 'amber');
       return;
@@ -440,17 +462,23 @@ export const CardsScreen: React.FC = () => {
           paymentMethod: activeMethod,
           amount: amountNum,
           idempotencyKey,
+          authGrantId: grant.authGrantId,
+          authMethod: grant.authMethod,
         }),
       onStateUpdate: replaceServerState,
     });
   };
 
-  // Monthly EMI helper for RUPYO Loan Offers
-  const monthlyRate = 0.1199 / 12;
-  const estimatedEmi = Math.round(
-    (loanCalcAmount * monthlyRate * Math.pow(1 + monthlyRate, loanCalcTenure)) /
-      (Math.pow(1 + monthlyRate, loanCalcTenure) - 1)
-  );
+  // Real-time amortisation for 4-category EMI Calculator
+  const activeEmiCfg = EMI_CATEGORY_CONFIGS[emiCategory];
+  const emiResult = calculateAmortization(loanCalcAmount, loanCalcRate, loanCalcTenure);
+  const handleSelectEmiCategory = (cat: EmiLoanCategory) => {
+    const cfg = EMI_CATEGORY_CONFIGS[cat];
+    setEmiCategory(cat);
+    setLoanCalcAmount(cfg.defaultAmount);
+    setLoanCalcRate(cfg.defaultRate);
+    setLoanCalcTenure(cfg.defaultTenureMonths);
+  };
 
   // SUB-VIEW: Bill Payment & Loans Flow (SCR-07B)
   if (subRoute.view === 'bill-pay') {
@@ -642,65 +670,16 @@ export const CardsScreen: React.FC = () => {
 
         {billCategory === 'Loans' && loansSubTab === 'offers' ? (
           <div className="space-y-4">
-            <NeoCard className="p-4 space-y-4">
-              <div>
-                <p className="text-xs font-medium text-[var(--rupyo-accent)]">
-                  750+ Pre-Approved Estimator · Demo Score {state.bureauReports[state.selectedBureau].score}
-                </p>
-                <h2 className="text-base font-bold text-[var(--rupyo-text)] mt-0.5">Credit Line Calculator</h2>
-                <p className="text-[11px] text-[var(--rupyo-muted)] mt-0.5">
-                  Based on simulated educational demo data (not bureau-verified).
-                </p>
-              </div>
-
-              <div className="space-y-2">
-                <div className="flex justify-between text-xs">
-                  <span className="text-[var(--rupyo-muted)]">Loan Amount</span>
-                  <span className="font-mono-tabular font-semibold text-[var(--rupyo-text)]">
-                    {formatINR(loanCalcAmount)}
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={50000}
-                  max={500000}
-                  step={25000}
-                  value={loanCalcAmount}
-                  onChange={(e) => setLoanCalcAmount(Number(e.target.value))}
-                  aria-label="Loan amount slider"
-                  className="w-full accent-[var(--rupyo-accent)]"
-                />
-              </div>
-
-              <div className="flex gap-2">
-                {[6, 12, 24, 36].map((months) => (
-                  <button
-                    key={months}
-                    type="button"
-                    onClick={() => setLoanCalcTenure(months)}
-                    className={`flex-1 min-h-[40px] rounded-xl text-xs font-medium border ${
-                      loanCalcTenure === months
-                        ? 'bg-[var(--rupyo-surface)] border-[var(--rupyo-accent)] text-[var(--rupyo-accent)]'
-                        : 'bg-[var(--rupyo-inset)] border-[var(--rupyo-border)] text-[var(--rupyo-muted)]'
-                    }`}
-                  >
-                    {months}m
-                  </button>
-                ))}
-              </div>
-
-              <div className="p-3.5 rounded-[14px] neo-inset flex items-center justify-between gap-2">
-                <div>
-                  <p className="text-xs text-[var(--rupyo-muted)]">Estimated Monthly EMI (11.99% p.a.)</p>
-                  <p className="text-xl font-bold font-mono-tabular text-[var(--rupyo-text)] mt-0.5">
-                    {formatINR(estimatedEmi)} / mo
-                  </p>
-                </div>
-                <span className="text-xs text-[var(--rupyo-accent)] font-medium shrink-0">Zero Foreclosure</span>
-              </div>
+            <NeoCard className="p-4 space-y-3">
+              <p className="text-xs font-medium text-[var(--rupyo-accent)]">
+                Indicative Score: {state.userProfile.cibilScore}
+              </p>
+              <p className="text-xs text-[var(--rupyo-muted)]">
+                All loan offers below are indicative estimates based on simulated data — not formal lender sanctions.
+              </p>
             </NeoCard>
 
-            {state.loanOffers.map((offer) => (
+            {LOAN_OFFER_TEMPLATES.map((offer) => (
               <NeoCard key={offer.id} className="p-4 space-y-3">
                 <div className="flex items-start justify-between gap-2">
                   <div>
@@ -718,13 +697,10 @@ export const CardsScreen: React.FC = () => {
                   </span>
                   <button
                     type="button"
-                    onClick={() => {
-                      setAppliedLoanId(offer.id);
-                      showToast(`Eligibility check reserved for ${offer.title}`, 'emerald');
-                    }}
-                    className="min-h-[40px] px-4 btn-primary text-xs font-semibold"
+                    onClick={() => setSelectedLoanOffer(offer)}
+                    className="min-h-[40px] px-4 btn-primary text-xs font-semibold shrink-0"
                   >
-                    {appliedLoanId === offer.id ? 'Offer Reserved' : 'Check Offer'}
+                    Apply (Indicative)
                   </button>
                 </div>
               </NeoCard>
@@ -986,37 +962,12 @@ export const CardsScreen: React.FC = () => {
                         </select>
                       </div>
 
-                      {/* Compact 4-Option Payment Method Selector */}
-                      <div className="space-y-2">
-                        <span className="block text-xs font-medium text-[var(--rupyo-muted)]">
-                          Payment Method
-                        </span>
-                        <div className="grid grid-cols-2 gap-2">
-                          {(['UPI', 'NetBanking', 'Debit Card', 'Autopay'] as const).map((method) => {
-                            const active = paymentMethod === method;
-                            return (
-                              <button
-                                key={method}
-                                type="button"
-                                aria-pressed={active}
-                                onClick={() => setPaymentMethod(method)}
-                                className={`min-h-[42px] px-3 rounded-xl border text-xs font-medium whitespace-nowrap transition-colors ${
-                                  active
-                                    ? 'bg-[var(--rupyo-surface)] border-[var(--rupyo-accent)] text-[var(--rupyo-text)]'
-                                    : 'bg-[var(--rupyo-inset)] border-[var(--rupyo-border)] text-[var(--rupyo-muted)] hover:text-[var(--rupyo-text)]'
-                                }`}
-                              >
-                                {method}
-                              </button>
-                            );
-                          })}
-                        </div>
-                        {paymentMethod === 'Autopay' && (
-                          <p className="text-[11px] text-[var(--rupyo-muted)] leading-snug">
-                            Selecting Autopay does not schedule or debit automatically. Payment runs once after you confirm; manage recurring Autopay in Card Controls.
-                          </p>
-                        )}
-                      </div>
+                      {/* Compact Active Payment Method Selector (no Autopay inside one-time payment) */}
+                      <PaymentMethodPicker
+                        value={paymentMethod}
+                        onChange={setPaymentMethod}
+                        disabled={isProcessing}
+                      />
                     </>
                   )}
                 </div>
@@ -1052,7 +1003,20 @@ export const CardsScreen: React.FC = () => {
           amount={payAmount}
           title={`Authorize ${billCategory} Payment`}
           subtitle={`${billerName} via ${paymentMethod}`}
+          paymentMethod={paymentMethod}
+          bankLabel={
+            selectedSourceBank
+              ? `${selectedSourceBank.bankName} ${selectedSourceBank.maskedAccount} · ${selectedSourceBank.vpa}`
+              : undefined
+          }
+          beneficiaryName={billerName}
           onAuthorized={handleAuthorizeBillPayment}
+        />
+
+        <LoanApplicationSheet
+          open={Boolean(selectedLoanOffer)}
+          offer={selectedLoanOffer}
+          onClose={() => setSelectedLoanOffer(null)}
         />
       </div>
     );
@@ -1224,6 +1188,15 @@ export const CardsScreen: React.FC = () => {
               </div>
             );
           })}
+
+          <button
+            type="button"
+            onClick={() => openRoute({ view: 'autopay' })}
+            className="w-full min-h-[42px] rounded-xl border border-[var(--rupyo-border)] bg-[var(--rupyo-inset)] text-xs font-semibold text-[var(--rupyo-accent)] flex items-center justify-center gap-1.5 hover:border-[var(--rupyo-accent)] transition-colors"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>Manage Recurring Autopay Mandates</span>
+          </button>
         </NeoCard>
 
         {/* Recent Statement Transactions */}
@@ -1619,14 +1592,22 @@ export const CardsScreen: React.FC = () => {
             )}
           </NeoCard>
 
-          {/* 3-Column Bill Category Grid (All 11 BBPS Categories) */}
+          {/* 6 Core Categories + View All Searchable Directory */}
           <NeoCard className="p-4 space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <h2 className="text-sm font-semibold text-[var(--rupyo-text)]">Pay by Category</h2>
-              <span className="text-xs text-[var(--rupyo-muted)]">11 categories</span>
+              <button
+                type="button"
+                onClick={() => setDirectoryOpen(true)}
+                className="text-xs font-semibold text-[var(--rupyo-accent)] hover:underline"
+              >
+                View All
+              </button>
             </div>
             <div className="grid grid-cols-3 gap-2">
-              {BILL_CATEGORIES.map((cat) => {
+              {CORE_BILL_CATEGORIES.map((catId) => {
+                const cat = BILL_CATEGORIES.find((c) => c.id === catId);
+                if (!cat) return null;
                 const Icon = cat.icon;
                 const hasCashback = cat.id === 'Credit Card' || cat.id === 'Electricity' || cat.id === 'Loans';
                 return (
@@ -1634,16 +1615,29 @@ export const CardsScreen: React.FC = () => {
                     key={cat.id}
                     type="button"
                     onClick={() => openRoute({ view: 'bill-pay', preselectedCategory: cat.id })}
-                    className="min-h-[68px] p-2 rounded-xl bg-[var(--rupyo-inset)] border border-[var(--rupyo-border)] hover:border-[var(--rupyo-accent)] flex flex-col items-center justify-center gap-1 text-xs text-[var(--rupyo-text)] transition-colors"
+                    className="min-h-[72px] p-2 rounded-xl bg-[var(--rupyo-inset)] border border-[var(--rupyo-border)] hover:border-[var(--rupyo-accent)] flex flex-col items-center justify-center gap-1 text-xs text-[var(--rupyo-text)] transition-colors"
                   >
                     <Icon className="w-4 h-4 text-[var(--rupyo-text)]" strokeWidth={1.65} />
-                    <span className="truncate max-w-full font-medium text-[11px]">{cat.id}</span>
+                    <span className="truncate max-w-full font-medium text-[11px]">
+                      {cat.id === 'Mobile Recharge' ? 'Mobile' : cat.id}
+                    </span>
                     {hasCashback && (
                       <span className="text-[10px] text-[var(--rupyo-success)] leading-none">Cashback</span>
                     )}
                   </button>
                 );
               })}
+            </div>
+            <div className="pt-2 border-t border-[var(--rupyo-border)] flex items-center justify-between gap-2">
+              <span className="text-xs text-[var(--rupyo-muted)]">Recurring bills &amp; EMIs</span>
+              <button
+                type="button"
+                onClick={() => openRoute({ view: 'autopay' })}
+                className="text-xs font-semibold text-[var(--rupyo-accent)] flex items-center gap-1"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Autopay Hub</span>
+              </button>
             </div>
           </NeoCard>
         </div>
@@ -1715,10 +1709,15 @@ export const CardsScreen: React.FC = () => {
             )}
           </NeoCard>
 
-          {/* Section 2: Explore Loan Offers */}
+          {/* Section 2: Explore Indicative Loan Offers */}
           <div className="space-y-2.5">
-            <h2 className="text-sm font-semibold text-[var(--rupyo-text)] px-0.5">Explore Loan Offers</h2>
-            {state.loanOffers.map((offer) => (
+            <div className="flex items-center justify-between px-0.5">
+              <h2 className="text-sm font-semibold text-[var(--rupyo-text)]">Explore Loan Offers</h2>
+              <span className="text-[11px] text-[var(--rupyo-muted)] font-mono-tabular">
+                Score {state.userProfile.cibilScore}
+              </span>
+            </div>
+            {LOAN_OFFER_TEMPLATES.map((offer) => (
               <NeoCard key={offer.id} className="p-4 space-y-3">
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
@@ -1739,74 +1738,271 @@ export const CardsScreen: React.FC = () => {
                   </span>
                   <button
                     type="button"
-                    onClick={() => {
-                      setAppliedLoanId(offer.id);
-                      showToast(`Eligibility check reserved for ${offer.title}`, 'emerald');
-                    }}
+                    onClick={() => setSelectedLoanOffer(offer)}
                     className="min-h-[38px] px-3.5 btn-primary text-xs font-semibold shrink-0"
                   >
-                    {appliedLoanId === offer.id ? 'Reserved' : 'Check Offer'}
+                    Apply
                   </button>
                 </div>
               </NeoCard>
             ))}
           </div>
 
-          {/* Credit Line EMI Calculator */}
+          {/* Submitted Applications */}
+          {(state.loanApplications?.length || 0) > 0 && (
+            <NeoCard className="p-4 space-y-3">
+              <h2 className="text-sm font-semibold text-[var(--rupyo-text)]">Your Indicative Applications</h2>
+              <div className="divide-y divide-[var(--rupyo-border)]">
+                {state.loanApplications!.map((app) => (
+                  <div key={app.id} className="py-2.5 space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-[var(--rupyo-text)] truncate">{app.category}</span>
+                      <span
+                        className={`text-[11px] font-medium shrink-0 ${
+                          app.status === 'Approved – Indicative'
+                            ? 'text-[var(--rupyo-success)]'
+                            : app.status === 'Rejected – Indicative'
+                            ? 'text-[var(--rupyo-crimson)]'
+                            : 'text-[var(--rupyo-accent)]'
+                        }`}
+                      >
+                        {app.status}
+                      </span>
+                    </div>
+                    <p className="text-[11px] font-mono-tabular text-[var(--rupyo-muted)]">
+                      {formatINR(app.requestedAmount)} · {app.tenureMonths} mo · EMI {formatINR(app.monthlyEmi)}/mo ({app.indicativeRate}% p.a.)
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </NeoCard>
+          )}
+
+          {/* 4-Category EMI Calculator */}
           <NeoCard className="p-4 space-y-4">
-            <div>
-              <h2 className="text-sm font-semibold text-[var(--rupyo-text)]">EMI Calculator</h2>
-              <p className="text-xs text-[var(--rupyo-muted)] mt-0.5">Estimate monthly payments at 11.99% p.a.</p>
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-semibold text-[var(--rupyo-text)]">EMI Calculator</h2>
+                <p className="text-xs text-[var(--rupyo-muted)] mt-0.5">{activeEmiCfg.rateRangeLabel}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => handleSelectEmiCategory(emiCategory)}
+                className="text-xs font-medium text-[var(--rupyo-accent)] hover:underline"
+              >
+                Reset
+              </button>
             </div>
 
-            <div className="space-y-2">
-              <div className="flex justify-between text-xs">
-                <span className="text-[var(--rupyo-muted)]">Loan Amount</span>
-                <span className="font-mono-tabular font-semibold text-[var(--rupyo-text)]">
-                  {formatINR(loanCalcAmount)}
-                </span>
+            <div className="grid grid-cols-2 gap-1.5">
+              {(['Personal Loan', 'Home Loan', 'Vehicle Loan', 'Education Loan'] as EmiLoanCategory[]).map((cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => handleSelectEmiCategory(cat)}
+                  className={`min-h-[38px] px-2.5 rounded-xl border text-xs font-medium transition-colors ${
+                    emiCategory === cat
+                      ? 'bg-[var(--rupyo-surface)] border-[var(--rupyo-accent)] text-[var(--rupyo-text)]'
+                      : 'bg-[var(--rupyo-inset)] border-[var(--rupyo-border)] text-[var(--rupyo-muted)]'
+                  }`}
+                >
+                  {cat.replace(' Loan', '')}
+                </button>
+              ))}
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex justify-between items-center text-xs gap-2">
+                <label className="text-[var(--rupyo-muted)]" htmlFor="emi-amt-input">Loan Amount (₹)</label>
+                <input
+                  id="emi-amt-input"
+                  type="number"
+                  min={activeEmiCfg.minAmount}
+                  max={activeEmiCfg.maxAmount}
+                  step={activeEmiCfg.stepAmount}
+                  value={loanCalcAmount}
+                  onChange={(e) => {
+                    const n = Number(e.target.value);
+                    if (Number.isFinite(n)) setLoanCalcAmount(Math.min(activeEmiCfg.maxAmount, Math.max(0, n)));
+                  }}
+                  className="w-32 px-2 py-1 rounded-lg bg-[var(--rupyo-inset)] border border-[var(--rupyo-border)] text-right text-xs font-mono-tabular font-semibold text-[var(--rupyo-text)]"
+                />
               </div>
               <input
                 type="range"
-                min={50000}
-                max={500000}
-                step={25000}
-                value={loanCalcAmount}
+                min={activeEmiCfg.minAmount}
+                max={activeEmiCfg.maxAmount}
+                step={activeEmiCfg.stepAmount}
+                value={Math.min(activeEmiCfg.maxAmount, Math.max(activeEmiCfg.minAmount, loanCalcAmount))}
                 onChange={(e) => setLoanCalcAmount(Number(e.target.value))}
                 aria-label="Loan amount slider"
                 className="w-full accent-[var(--rupyo-accent)]"
               />
             </div>
 
-            <div className="flex gap-2">
-              {[6, 12, 24, 36].map((months) => (
+            <div className="space-y-1.5">
+              <div className="flex justify-between items-center text-xs gap-2">
+                <label className="text-[var(--rupyo-muted)]" htmlFor="emi-rate-input">Interest Rate (% p.a.)</label>
+                <input
+                  id="emi-rate-input"
+                  type="number"
+                  min={activeEmiCfg.minRate}
+                  max={activeEmiCfg.maxRate}
+                  step={0.1}
+                  value={loanCalcRate}
+                  onChange={(e) => {
+                    const n = Number(e.target.value);
+                    if (Number.isFinite(n)) setLoanCalcRate(Math.min(activeEmiCfg.maxRate, Math.max(activeEmiCfg.minRate, n)));
+                  }}
+                  className="w-20 px-2 py-1 rounded-lg bg-[var(--rupyo-inset)] border border-[var(--rupyo-border)] text-right text-xs font-mono-tabular font-semibold text-[var(--rupyo-text)]"
+                />
+              </div>
+              <input
+                type="range"
+                min={activeEmiCfg.minRate}
+                max={activeEmiCfg.maxRate}
+                step={0.1}
+                value={loanCalcRate}
+                onChange={(e) => setLoanCalcRate(Number(e.target.value))}
+                aria-label="Interest rate slider"
+                className="w-full accent-[var(--rupyo-accent)]"
+              />
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              {activeEmiCfg.tenuresMonths.map((months) => (
                 <button
                   key={months}
                   type="button"
                   onClick={() => setLoanCalcTenure(months)}
-                  className={`flex-1 min-h-[40px] rounded-xl text-xs font-medium border ${
+                  className={`flex-1 min-w-[48px] min-h-[38px] rounded-xl text-xs font-medium border tabular-nums ${
                     loanCalcTenure === months
                       ? 'bg-[var(--rupyo-surface)] border-[var(--rupyo-accent)] text-[var(--rupyo-accent)]'
                       : 'bg-[var(--rupyo-inset)] border-[var(--rupyo-border)] text-[var(--rupyo-muted)]'
                   }`}
                 >
-                  {months}m
+                  {months >= 60 ? `${months / 12}y` : `${months}m`}
                 </button>
               ))}
             </div>
 
-            <div className="p-3.5 rounded-xl neo-inset flex items-center justify-between gap-2">
+            <div className="p-3.5 rounded-xl neo-inset grid grid-cols-3 gap-2 text-center">
               <div>
-                <p className="text-xs text-[var(--rupyo-muted)]">Estimated Monthly EMI</p>
-                <p className="text-xl font-bold font-mono-tabular text-[var(--rupyo-text)] mt-0.5">
-                  {formatINR(estimatedEmi)} / mo
+                <p className="text-[10px] text-[var(--rupyo-muted)]">Monthly EMI</p>
+                <p className="text-sm font-bold font-mono-tabular text-[var(--rupyo-accent)] mt-0.5">
+                  {formatINR(emiResult.monthlyEmi)}
                 </p>
               </div>
-              <span className="text-xs text-[var(--rupyo-accent)] font-medium shrink-0">Zero Foreclosure</span>
+              <div>
+                <p className="text-[10px] text-[var(--rupyo-muted)]">Total Interest</p>
+                <p className="text-xs font-semibold font-mono-tabular text-[var(--rupyo-text)] mt-1">
+                  {formatINR(emiResult.totalInterest)}
+                </p>
+              </div>
+              <div>
+                <p className="text-[10px] text-[var(--rupyo-muted)]">Total Payable</p>
+                <p className="text-xs font-semibold font-mono-tabular text-[var(--rupyo-text)] mt-1">
+                  {formatINR(emiResult.totalRepayment)}
+                </p>
+              </div>
             </div>
+            <p className="text-[11px] text-[var(--rupyo-muted)]">
+              Indicative calculation only. Actual lender rates, fees, and EMI schedules may vary.
+            </p>
           </NeoCard>
         </div>
       )}
+
+      {/* Searchable Expanded Bill & Financial Directory */}
+      <BottomSheet
+        open={directoryOpen}
+        onClose={() => setDirectoryOpen(false)}
+        title="All Categories & Services"
+        subtitle="Utilities, Insurance, and Loans directory"
+      >
+        <div className="space-y-3.5">
+          <div className="relative">
+            <Search className="w-4 h-4 text-[var(--rupyo-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={directoryQuery}
+              onChange={(e) => setDirectoryQuery(e.target.value)}
+              placeholder="Search electricity, health insurance, home loan..."
+              className="rupyo-input w-full pl-9 text-xs"
+            />
+          </div>
+          <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-[var(--rupyo-inset)] border border-[var(--rupyo-border)]">
+            {(['All', 'Utilities', 'Insurance', 'Loans'] as const).map((g) => (
+              <button
+                key={g}
+                type="button"
+                onClick={() => setDirectoryGroup(g)}
+                className={`min-h-[34px] rounded-lg text-[11px] font-semibold transition-colors ${
+                  directoryGroup === g
+                    ? 'bg-[var(--rupyo-surface)] text-[var(--rupyo-text)] shadow-sm'
+                    : 'text-[var(--rupyo-muted)]'
+                }`}
+              >
+                {g}
+              </button>
+            ))}
+          </div>
+          <div className="divide-y divide-[var(--rupyo-border)] max-h-[55vh] overflow-y-auto">
+            {EXPANDED_DIRECTORY.filter((item) => {
+              const matchesGroup = directoryGroup === 'All' || item.group === directoryGroup;
+              const q = directoryQuery.trim().toLowerCase();
+              const matchesQuery =
+                !q ||
+                item.name.toLowerCase().includes(q) ||
+                item.group.toLowerCase().includes(q) ||
+                item.sampleProviders.some((p) => p.toLowerCase().includes(q));
+              return matchesGroup && matchesQuery;
+            }).map((item) => {
+              const clickable = item.availability === 'supported' && Boolean(item.category);
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  disabled={!clickable}
+                  onClick={() => {
+                    if (item.category && item.availability === 'supported') {
+                      setDirectoryOpen(false);
+                      openRoute({ view: 'bill-pay', preselectedCategory: item.category });
+                    }
+                  }}
+                  className="w-full py-3 flex items-start justify-between gap-3 text-left disabled:opacity-75 hover:opacity-90 transition-opacity"
+                >
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium text-[var(--rupyo-text)]">{item.name}</p>
+                    <p className="text-[11px] text-[var(--rupyo-muted)] mt-0.5 leading-snug">{item.note}</p>
+                  </div>
+                  <span
+                    className={`shrink-0 text-[10.5px] font-semibold pt-0.5 ${
+                      item.availability === 'supported'
+                        ? 'text-[var(--rupyo-success)]'
+                        : item.availability === 'demo_only'
+                        ? 'text-[var(--rupyo-amber)]'
+                        : 'text-[var(--rupyo-muted)]'
+                    }`}
+                  >
+                    {item.availability === 'supported'
+                      ? 'Supported'
+                      : item.availability === 'demo_only'
+                      ? 'Demo Only'
+                      : 'Unavailable'}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </BottomSheet>
+
+      <LoanApplicationSheet
+        open={Boolean(selectedLoanOffer)}
+        offer={selectedLoanOffer}
+        onClose={() => setSelectedLoanOffer(null)}
+      />
 
       <AddCardSheet open={addCardOpen} onClose={() => setAddCardOpen(false)} />
     </div>

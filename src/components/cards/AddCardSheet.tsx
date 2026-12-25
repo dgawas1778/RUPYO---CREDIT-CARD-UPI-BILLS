@@ -1,13 +1,12 @@
 import React, { useState } from 'react';
-import { ChevronDown, ChevronUp, CreditCard as CardIcon, Info } from 'lucide-react';
+import { Info } from 'lucide-react';
 import {
   formatCardNumberInput,
-  SAMPLE_TEST_CARD_CATALOG,
   SUPPORTED_ISSUERS,
   SUPPORTED_NETWORKS,
   validateDemoCardSubmission,
-  type SampleTestCard,
 } from '../../../shared/cardCatalog';
+import { ISSUER_BRAND_STYLES, NETWORK_BRAND_STYLES } from '../../../shared/financeCatalog';
 import { useApp } from '../../context/AppContext';
 import { cardBankService } from '../../services/cardBankService';
 import { BottomSheet } from '../common/BottomSheet';
@@ -25,20 +24,18 @@ export const AddCardSheet: React.FC<AddCardSheetProps> = ({ open, onClose }) => 
   const [cardNumber, setCardNumber] = useState('');
   const [expiryMonth, setExpiryMonth] = useState('08');
   const [expiryYear, setExpiryYear] = useState('2029');
-  const [showCatalog, setShowCatalog] = useState(true);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
-  const applySampleCard = (sample: SampleTestCard) => {
-    setIssuer(sample.issuer);
-    setNetwork(sample.network);
-    setCardNumber(sample.formattedNumber);
-    setExpiryMonth(String(sample.defaultExpiryMonth).padStart(2, '0'));
-    setExpiryYear(String(sample.defaultExpiryYear));
-    if (!cardholderName.trim()) {
-      setCardholderName(state.userProfile.fullName || 'Aarav Kulkarni');
-    }
-    setError('');
+  const issuerStyle = ISSUER_BRAND_STYLES[issuer] || {
+    short: issuer.slice(0, 4).toUpperCase(),
+    wordmark: issuer.toUpperCase(),
+    color: '#D6C28A',
+    bg: '#1F1E1C',
+  };
+  const networkStyle = NETWORK_BRAND_STYLES[network] || {
+    wordmark: network.toUpperCase(),
+    color: '#C9C5BD',
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -90,12 +87,30 @@ export const AddCardSheet: React.FC<AddCardSheetProps> = ({ open, onClose }) => 
         }
       }}
       title="Add Credit Card"
-      subtitle="Demo validator · CVV is never requested or stored."
+      subtitle="Validated securely · CVV is never requested or stored."
     >
       <form onSubmit={handleSubmit} className="space-y-4">
+        {/* Typographic Issuer & Network Preview */}
+        <div
+          className="p-4 rounded-2xl border border-[var(--rupyo-border)] flex items-center justify-between gap-3"
+          style={{ backgroundColor: issuerStyle.bg }}
+        >
+          <div>
+            <p className="text-[10px] uppercase tracking-[0.12em] font-medium" style={{ color: issuerStyle.color, opacity: 0.75 }}>
+              Selected Issuer
+            </p>
+            <p className="text-base font-extrabold tracking-[0.04em] mt-0.5" style={{ color: issuerStyle.color }}>
+              {issuerStyle.wordmark}
+            </p>
+          </div>
+          <span className="text-sm font-black italic tracking-[0.06em]" style={{ color: networkStyle.color }}>
+            {networkStyle.wordmark}
+          </span>
+        </div>
+
         <div className="px-3 py-2.5 rounded-[12px] bg-[var(--rupyo-inset)] border border-[var(--rupyo-border)] flex items-start gap-2 text-[11px] text-[var(--rupyo-muted)]">
           <Info className="w-3.5 h-3.5 text-[var(--rupyo-accent)] shrink-0 mt-0.5" />
-          <span>Educational MVP: choose from the sample test cards below. Live customer cards are not accepted.</span>
+          <span>Enter a valid supported-issuer card number. Only the masked last four digits are stored.</span>
         </div>
 
         <div className="grid grid-cols-2 gap-3">
@@ -153,14 +168,14 @@ export const AddCardSheet: React.FC<AddCardSheetProps> = ({ open, onClose }) => 
               setCardholderName(e.target.value);
               setError('');
             }}
-            placeholder="Aarav Kulkarni"
+            placeholder="Cardholder full name"
             className="rupyo-input w-full text-sm"
           />
         </div>
 
         <div className="space-y-1.5">
           <label className="block text-xs font-medium text-[var(--rupyo-muted)]" htmlFor="add-card-number">
-            Test Card Number
+            Card Number
           </label>
           <input
             id="add-card-number"
@@ -171,7 +186,7 @@ export const AddCardSheet: React.FC<AddCardSheetProps> = ({ open, onClose }) => 
               setCardNumber(formatCardNumberInput(e.target.value));
               setError('');
             }}
-            placeholder="4111 1111 1111 2846"
+            placeholder="Enter card number"
             className="rupyo-input w-full text-sm tabular-nums tracking-[0.06em]"
           />
         </div>
@@ -211,43 +226,6 @@ export const AddCardSheet: React.FC<AddCardSheetProps> = ({ open, onClose }) => 
               ))}
             </select>
           </div>
-        </div>
-
-        {/* Collapsible controlled sample test-card catalogue */}
-        <div className="rounded-[12px] border border-[var(--rupyo-border)] overflow-hidden">
-          <button
-            type="button"
-            onClick={() => setShowCatalog((v) => !v)}
-            className="w-full px-3.5 py-2.5 flex items-center justify-between text-xs font-medium text-[var(--rupyo-text)] bg-[var(--rupyo-surface)]"
-          >
-            <span>Sample Test Cards ({SAMPLE_TEST_CARD_CATALOG.length})</span>
-            {showCatalog ? <ChevronUp className="w-4 h-4 text-[var(--rupyo-muted)]" /> : <ChevronDown className="w-4 h-4 text-[var(--rupyo-muted)]" />}
-          </button>
-          {showCatalog && (
-            <div className="divide-y divide-[var(--rupyo-border)] bg-[var(--rupyo-shell)]">
-              {SAMPLE_TEST_CARD_CATALOG.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => applySampleCard(item)}
-                  className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-[var(--rupyo-surface-hover)] transition-colors"
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <CardIcon className="w-4 h-4 text-[var(--rupyo-accent)] shrink-0" />
-                    <div className="min-w-0">
-                      <p className="text-xs font-medium text-[var(--rupyo-text)] truncate">
-                        {item.issuer} · {item.cardName}
-                      </p>
-                      <p className="text-[11px] text-[var(--rupyo-muted)] tabular-nums truncate">
-                        {item.network} · •••• {item.lastFour}
-                      </p>
-                    </div>
-                  </div>
-                  <span className="text-[11px] font-medium text-[var(--rupyo-accent)] shrink-0">Use</span>
-                </button>
-              ))}
-            </div>
-          )}
         </div>
 
         {error && <p className="text-xs text-[var(--rupyo-crimson)] leading-relaxed">{error}</p>}

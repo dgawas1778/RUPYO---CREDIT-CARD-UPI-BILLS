@@ -53,6 +53,8 @@ export const paymentService = {
     sourceBankId: string;
     amount: string | number;
     idempotencyKey: string;
+    authGrantId?: string;
+    authMethod?: 'mpin' | 'biometric' | 'debit_otp' | 'netbanking';
   }): Promise<PaymentExecutionResult> {
     try {
       return await apiFetch<PaymentExecutionResult>('/api/payments/upi', {
@@ -79,6 +81,8 @@ export const paymentService = {
     paymentMethod: string;
     amount: number;
     idempotencyKey: string;
+    authGrantId?: string;
+    authMethod?: 'mpin' | 'biometric' | 'debit_otp' | 'netbanking';
   }): Promise<PaymentExecutionResult> {
     try {
       return await apiFetch<PaymentExecutionResult>('/api/payments/bill', {

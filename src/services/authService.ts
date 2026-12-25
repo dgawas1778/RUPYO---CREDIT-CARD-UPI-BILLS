@@ -189,6 +189,32 @@ export const authService = {
     }
   },
 
+  async authorizePayment(params: {
+    method: 'mpin' | 'biometric' | 'debit_otp' | 'netbanking';
+    amount: number;
+    purpose?: string;
+    mpin?: string;
+    cardLast4?: string;
+    simulatedOtp?: string;
+    bankName?: string;
+    confirmed?: boolean;
+  }): Promise<{ authorized: boolean; authGrantId?: string; message?: string; code?: string }> {
+    try {
+      const res = await apiFetch<{ authorized: boolean; authGrantId: string }>('/api/auth/authorize-payment', {
+        method: 'POST',
+        body: params,
+      });
+      return { authorized: res.authorized, authGrantId: res.authGrantId };
+    } catch (err) {
+      const e = err as Error & { payload?: { code?: string; error?: string } };
+      return {
+        authorized: false,
+        code: e.payload?.code,
+        message: e.payload?.error || e.message || 'Authorization failed.',
+      };
+    }
+  },
+
   async verifyCurrentMpin(
     currentMpin: string
   ): Promise<{ verified: boolean; changeTicket?: string; expiresInSeconds?: number; error?: string }> {

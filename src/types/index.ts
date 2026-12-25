@@ -11,7 +11,9 @@ export type SubRoute =
   | { view: 'notifications' }
   | { view: 'support' }
   | { view: 'support-chat'; ticketId?: string }
-  | { view: 'bank-accounts' };
+  | { view: 'bank-accounts' }
+  | { view: 'credit-builder' }
+  | { view: 'autopay' };
 
 export type OnboardingStep =
   | 'SCR-01' // Splash
@@ -149,12 +151,88 @@ export interface UtilityBillItem {
 export interface LoanOffer {
   id: string;
   title: string;
-  type: 'Personal Credit Line' | 'Loan Against Mutual Funds';
+  lender?: string;
+  category?: string;
+  type: 'Personal Credit Line' | 'Loan Against Mutual Funds' | 'Home Loan' | 'Vehicle Loan' | 'Education Loan';
+  minAmount?: number;
   maxAmount: number;
+  indicativeRate?: number;
   aprRange: string;
   tenureOptions: number[];
   processingFee: string;
+  minScore?: number;
+  eligibilitySummary?: string;
   highlight: string;
+}
+
+export type LoanApplicationStatus =
+  | 'Draft'
+  | 'Submitted'
+  | 'Under Review'
+  | 'Approved – Indicative'
+  | 'Rejected – Indicative';
+
+export interface LoanApplicationRecord {
+  id: string;
+  offerId: string;
+  lender: string;
+  category: string;
+  applicantName: string;
+  employmentType: string;
+  monthlyIncome: number;
+  requestedAmount: number;
+  tenureMonths: number;
+  indicativeRate: number;
+  monthlyEmi: number;
+  totalInterest: number;
+  totalRepayment: number;
+  outstandingPrincipal: number;
+  repaymentStartDate: string;
+  nextInstalmentDate: string;
+  schedule: Array<{
+    instalment: number;
+    dueDate: string;
+    emi: number;
+    principalComponent: number;
+    interestComponent: number;
+    balanceAfter: number;
+  }>;
+  consentAccepted: boolean;
+  enquiryType: 'simulated_soft';
+  status: LoanApplicationStatus;
+  decisionNote?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface AutopayMandate {
+  id: string;
+  category: string;
+  billerName: string;
+  consumerNumber: string;
+  bankAccountId: string;
+  bankLabel?: string;
+  amount: number;
+  maxAmount: number;
+  frequency: 'Weekly' | 'Monthly' | 'Quarterly' | 'Half-yearly' | 'Yearly';
+  startDate: string;
+  endDate?: string;
+  nextRunDate: string;
+  status: 'Active' | 'Paused' | 'Cancelled';
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface AutopayExecution {
+  id: string;
+  mandateId: string;
+  billerName?: string;
+  amount: number;
+  status: string;
+  runDate: string;
+  referenceId: string;
+  note?: string;
+  createdAt: number;
 }
 
 export interface Transaction {
@@ -352,6 +430,14 @@ export interface CreditBuilderState {
     dataSource?: 'recorded' | 'simulated' | 'unavailable';
     statusNote?: string;
   }>;
+  manualActions?: Array<{
+    id: string;
+    title: string;
+    description: string;
+    impactLabel: string;
+    completed: boolean;
+    updatedAt?: number | null;
+  }>;
 }
 
 export interface SupportTicket {
@@ -408,6 +494,10 @@ export interface AppState {
   themeMode: ThemeMode;
   language: LanguageMode;
   demoVaultActive?: boolean;
+  biometricPaymentLimit?: number;
+  mpinChangedAt?: number | null;
+  supportEmailConfigured?: boolean;
+  supportEmail?: string | null;
   authState: AuthState;
   userProfile: UserProfile;
   consentPreferences: ConsentPreferences;
@@ -416,6 +506,9 @@ export interface AppState {
   bankAccounts: BankAccount[];
   utilityBills: UtilityBillItem[];
   loanOffers: LoanOffer[];
+  loanApplications?: LoanApplicationRecord[];
+  autopayMandates?: AutopayMandate[];
+  autopayExecutions?: AutopayExecution[];
   transactions: Transaction[];
   bureauReports: Record<BureauName, BureauReport>;
   selectedBureau: BureauName;
@@ -427,6 +520,7 @@ export interface AppState {
   spinRemaining: number;
   scratchAvailable: boolean;
   lastRewardClaimedLabel: string | null;
+  wheelSegments?: Array<{ id: string; label: string; coins: number }>;
   duesReadiness: DuesReadinessReport;
   cashbackOptimiser: CashbackOptimiserSummary;
   cashbackMerchants: CashbackMerchantCampaign[];

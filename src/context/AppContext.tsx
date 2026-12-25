@@ -74,8 +74,8 @@ interface AppContextValue {
   toggleCreditBuilderGoal: (goalId: string) => Promise<void>;
   // Rewards & Cashback
   redeemCashbackWallet: () => Promise<void>;
-  spinWheel: () => Promise<{ chosenIdx: number; prize: { label: string; coins: number } } | null>;
-  claimScratchReward: () => Promise<void>;
+  spinWheel: () => Promise<{ chosenIdx: number; prize: { id?: string; label: string; coins: number } } | null>;
+  claimScratchReward: () => Promise<{ coins: number; label: string } | null>;
   redeemVoucher: (voucherId: string) => Promise<boolean>;
   // Notifications
   markNotificationRead: (notifId: string) => Promise<void>;
@@ -424,14 +424,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const spinWheel = useCallback(async () => {
     try {
-      const res = await apiFetch<{ chosenIdx: number; prize: { label: string; coins: number }; state: AppState }>(
-        '/api/rewards/spin',
-        { method: 'POST' }
-      );
+      const res = await apiFetch<{
+        chosenIdx: number;
+        prize: { id?: string; label: string; coins: number };
+        state: AppState;
+      }>('/api/rewards/spin', { method: 'POST' });
       setTimeout(() => {
         setState(res.state);
-        showToast(`Unlocked ${res.prize.label}!`, 'emerald');
-      }, 2600);
+        if (res.prize.coins > 0) {
+          showToast(`Won ${res.prize.label}.`, 'emerald');
+        } else {
+          showToast('Better luck next time.', 'amber');
+        }
+      }, 2800);
       return { chosenIdx: res.chosenIdx, prize: res.prize };
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Unable to spin right now', 'crimson');
@@ -440,11 +445,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [showToast]);
 
   const claimScratchReward = useCallback(async () => {
-    const res = await apiFetch<{ coins: number; state: AppState }>('/api/rewards/scratch', {
-      method: 'POST',
-    });
-    setState(res.state);
-    showToast(`Scratch reward claimed: ${res.coins.toLocaleString('en-IN')} Coins`, 'emerald');
+    try {
+      const res = await apiFetch<{ coins: number; label?: string; state: AppState }>('/api/rewards/scratch', {
+        method: 'POST',
+      });
+      setState(res.state);
+      const label = res.label || (res.coins > 0 ? `${res.coins} Coins` : 'Better Luck Next Time');
+      if (res.coins > 0) {
+        showToast(`Scratch reward: ${label}.`, 'emerald');
+      } else {
+        showToast('Better luck next time.', 'amber');
+      }
+      return { coins: res.coins, label };
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to reveal scratch card', 'crimson');
+      return null;
+    }
   }, [showToast]);
 
   const redeemVoucher = useCallback(

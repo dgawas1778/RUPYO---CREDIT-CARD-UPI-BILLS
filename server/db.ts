@@ -9,6 +9,7 @@ import {
   deriveDemoEligibleScore,
 } from '../shared/demoScore.ts';
 import { addDaysIso, getTodayIsoDate } from './finance.ts';
+import { buildPersonalizedSeedBundle, generateProfileSeed } from './personalization.ts';
 import { isRedisConfigured, isServerlessRuntime, redisPipeline } from './redisClient.ts';
 
 const IS_SERVERLESS = isServerlessRuntime();
@@ -393,6 +394,126 @@ function initializeSchema(db: Database.Database): void {
       db.pragma('user_version = 1');
     });
     migrateOnce();
+  }
+
+  // Additive v2 migration: strictly non-destructive, wrapped in atomic transaction.
+  if (currentVersion < 2) {
+    const migrateV2 = db.transaction(() => {
+      const cols = db.prepare(`PRAGMA table_info(users)`).all() as Array<{ name: string }>;
+      if (!cols.some((c) => c.name === 'profile_seed')) {
+        db.exec(`ALTER TABLE users ADD COLUMN profile_seed TEXT`);
+      }
+      if (!cols.some((c) => c.name === 'mpin_changed_at')) {
+        db.exec(`ALTER TABLE users ADD COLUMN mpin_changed_at INTEGER`);
+      }
+      if (!cols.some((c) => c.name === 'last_spin_date')) {
+        db.exec(`ALTER TABLE users ADD COLUMN last_spin_date TEXT`);
+      }
+      if (!cols.some((c) => c.name === 'last_scratch_date')) {
+        db.exec(`ALTER TABLE users ADD COLUMN last_scratch_date TEXT`);
+      }
+
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS payment_auth_grants (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          method TEXT NOT NULL,
+          amount_paise INTEGER NOT NULL,
+          purpose TEXT NOT NULL,
+          expires_at INTEGER NOT NULL,
+          used INTEGER NOT NULL DEFAULT 0,
+          created_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS autopay_mandates (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          category TEXT NOT NULL,
+          biller_name TEXT NOT NULL,
+          consumer_number TEXT NOT NULL DEFAULT '',
+          bank_account_id TEXT NOT NULL REFERENCES bank_accounts(id) ON DELETE CASCADE,
+          amount REAL NOT NULL,
+          max_amount REAL NOT NULL,
+          frequency TEXT NOT NULL,
+          start_date TEXT NOT NULL,
+          end_date TEXT,
+          next_run_date TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'Active',
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS autopay_executions (
+          id TEXT PRIMARY KEY,
+          mandate_id TEXT NOT NULL REFERENCES autopay_mandates(id) ON DELETE CASCADE,
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          amount REAL NOT NULL,
+          status TEXT NOT NULL,
+          run_date TEXT NOT NULL,
+          reference_id TEXT NOT NULL,
+          note TEXT,
+          created_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS loan_applications (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          offer_id TEXT NOT NULL,
+          lender TEXT NOT NULL,
+          category TEXT NOT NULL,
+          applicant_name TEXT NOT NULL,
+          employment_type TEXT NOT NULL,
+          monthly_income REAL NOT NULL,
+          requested_amount REAL NOT NULL,
+          tenure_months INTEGER NOT NULL,
+          indicative_rate REAL NOT NULL,
+          monthly_emi REAL NOT NULL,
+          total_interest REAL NOT NULL,
+          total_repayment REAL NOT NULL,
+          outstanding_principal REAL NOT NULL,
+          repayment_start_date TEXT NOT NULL,
+          next_instalment_date TEXT NOT NULL,
+          schedule_json TEXT NOT NULL,
+          consent_accepted INTEGER NOT NULL DEFAULT 0,
+          enquiry_type TEXT NOT NULL DEFAULT 'simulated_soft',
+          status TEXT NOT NULL DEFAULT 'Draft',
+          decision_note TEXT,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS credit_builder_actions (
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          action_id TEXT NOT NULL,
+          completed INTEGER NOT NULL DEFAULT 0,
+          updated_at INTEGER NOT NULL,
+          PRIMARY KEY (user_id, action_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS reward_claims (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          reward_type TEXT NOT NULL,
+          claim_date TEXT NOT NULL,
+          outcome_label TEXT NOT NULL,
+          coins_awarded INTEGER NOT NULL DEFAULT 0,
+          created_at INTEGER NOT NULL
+        );
+      `);
+
+      // Backfill profile_seed safely for any existing accounts without touching balances/records
+      const missingSeeds = db
+        .prepare(`SELECT id, mobile FROM users WHERE profile_seed IS NULL OR profile_seed = ''`)
+        .all() as Array<{ id: string; mobile: string }>;
+      const setSeed = db.prepare(`UPDATE users SET profile_seed = ? WHERE id = ?`);
+      for (const u of missingSeeds) {
+        setSeed.run(generateProfileSeed(u.id, u.mobile), u.id);
+      }
+
+      // Ensure spin_remaining respects daily cap default of 1 for untouched future resets (leave existing users functional)
+      db.pragma('user_version = 2');
+    });
+    migrateV2();
   }
 }
 
@@ -1179,3 +1300,237 @@ export function seedUserAccount(
 
   insertAll();
 }
+
+/**
+ * Seeds a genuinely distinct, deterministic financial profile for every newly registered user.
+ * Never mutates Demo Vault or other users' records.
+ */
+export function seedPersonalizedUserAccount(
+  db: Database.Database,
+  opts: {
+    userId: string;
+    mobile: string;
+    fullName: string;
+    email: string;
+    pan: string;
+    mpin: string;
+    cibilScore: number;
+    profileSeed: string;
+  }
+): void {
+  const todayIso = getTodayIsoDate();
+  const now = Date.now();
+  const bundle = buildPersonalizedSeedBundle(opts.userId, opts.fullName, opts.profileSeed);
+  const validFrom = addDaysIso(todayIso, -15);
+  const validUntil = addDaysIso(todayIso, 45);
+  const memberMonth = new Date().toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+
+  const insertAll = db.transaction(() => {
+    db.prepare(
+      `INSERT INTO users (
+        id, mobile, full_name, email, pan_encrypted, pan_masked, kyc_verified, cibil_score,
+        member_since, avatar_data, mpin_hash, biometric_enabled, preferred_language, theme_mode,
+        rewards_balance, cashback_balance, spin_remaining, scratch_available,
+        consent_json, credit_builder_json, created_at, profile_seed, mpin_changed_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, 0, 'en', 'dark', ?, ?, 1, 1, ?, ?, ?, ?, ?)`
+    ).run(
+      opts.userId,
+      opts.mobile,
+      opts.fullName,
+      opts.email,
+      encryptSensitive(opts.pan.toUpperCase()),
+      maskPanDisplay(opts.pan),
+      opts.cibilScore >= 750 ? 1 : 0,
+      opts.cibilScore,
+      memberMonth,
+      hashMpin(opts.mpin),
+      bundle.rewardsBalance,
+      bundle.cashbackBalance,
+      JSON.stringify({
+        pushNotifications: true,
+        smsParsing: true,
+        cameraAccess: true,
+        bureauSoftInquiry: true,
+      }),
+      JSON.stringify({
+        targetScore: Math.min(900, Math.max(760, opts.cibilScore + 25)),
+        goalsCompleted: [],
+        utilizationTargetPct: 30,
+        monthlyChecklist: [],
+      }),
+      now,
+      opts.profileSeed,
+      now
+    );
+
+    const insertBank = db.prepare(
+      `INSERT INTO bank_accounts (
+        id, user_id, bank_name, nickname, masked_account, ifsc, vpa,
+        ledger_balance, pending_debits, applicable_holds, is_primary,
+        upi_lite_enabled, upi_lite_balance, account_type
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    for (const b of bundle.banks) {
+      insertBank.run(
+        b.id,
+        opts.userId,
+        b.bankName,
+        b.nickname,
+        b.maskedAccount,
+        b.ifsc,
+        b.vpa,
+        b.ledgerBalance,
+        b.pendingDebits,
+        b.applicableHolds,
+        b.isPrimary,
+        b.upiLiteEnabled,
+        b.upiLiteBalance,
+        b.accountType
+      );
+    }
+
+    const insertCard = db.prepare(
+      `INSERT INTO credit_cards (
+        id, user_id, bank_name, card_name, network, last_four, expiry_month, expiry_year,
+        holder_name, full_number_encrypted, cvv_encrypted, credit_limit, current_due, min_due,
+        due_date, autopay_enabled, card_frozen, international_enabled, gradient_class, accent_hex, recent_spends_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 1, ?, ?, ?)`
+    );
+    for (const c of bundle.cards) {
+      insertCard.run(
+        c.id,
+        opts.userId,
+        c.bankName,
+        c.cardName,
+        c.network,
+        c.lastFour,
+        c.expiryMonth,
+        c.expiryYear,
+        opts.fullName.toUpperCase(),
+        encryptSensitive(`XXXX-XXXX-XXXX-${c.lastFour}`),
+        encryptSensitive(''), // CVV is never stored for new cards
+        c.creditLimit,
+        c.currentDue,
+        c.minDue,
+        addDaysIso(todayIso, c.dueOffsetDays),
+        c.autopayEnabled,
+        c.gradientClass,
+        c.accentHex,
+        JSON.stringify(c.recentSpends)
+      );
+    }
+
+    const insertBill = db.prepare(
+      `INSERT INTO utility_bills (
+        id, user_id, category, biller_name, customer_name, consumer_number,
+        bill_amount, due_date, bill_period, status, paid_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'UNPAID', NULL)`
+    );
+    for (const b of bundle.bills) {
+      insertBill.run(
+        b.id,
+        opts.userId,
+        b.category,
+        b.billerName,
+        opts.fullName,
+        b.consumerNumber,
+        b.amount,
+        addDaysIso(todayIso, b.dueOffsetDays),
+        b.period
+      );
+    }
+
+    // Ensure shared cashback campaigns exist
+    const campaigns = [
+      { id: 'camp-swiggy', name: 'Swiggy Checkout', vpa: 'swiggy@icici', cat: null, title: '₹45 Cashback on Swiggy ≥ ₹499', type: 'flat', val: 45, max: 45, min: 499, cap: 180 },
+      { id: 'camp-bluetokai', name: 'Blue Tokai Roasters', vpa: 'bluetokai.blr@okhdfcbank', cat: null, title: '₹30 Cashback on Blue Tokai ≥ ₹350', type: 'flat', val: 30, max: 30, min: 350, cap: 120 },
+      { id: 'camp-uber', name: 'Uber India', vpa: 'uber@axisbank', cat: null, title: '₹35 Cashback on Uber ≥ ₹300', type: 'flat', val: 35, max: 35, min: 300, cap: 140 },
+      { id: 'camp-cc', name: 'Credit Card Bill', vpa: null, cat: 'Credit Card', title: '1% Cashback up to ₹250 on Card Bills ≥ ₹5,000', type: 'pct', val: 1, max: 250, min: 5000, cap: 350 },
+      { id: 'camp-elec', name: 'Electricity Bill', vpa: null, cat: 'Electricity', title: '2% Cashback up to ₹150 on Electricity ≥ ₹1,000', type: 'pct', val: 2, max: 150, min: 1000, cap: 200 },
+      { id: 'camp-loans', name: 'Loan EMI Repayment', vpa: null, cat: 'Loans', title: '1.5% Cashback up to ₹175 on Loan EMIs ≥ ₹2,000', type: 'pct', val: 2, max: 175, min: 2000, cap: 250 },
+    ];
+    const insertCamp = db.prepare(
+      `INSERT OR IGNORE INTO cashback_merchants (
+        id, merchant_name, exact_vpa, exact_category, campaign_title,
+        reward_type, reward_value, max_cashback, min_spend, monthly_cap,
+        valid_from, valid_until, active
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`
+    );
+    for (const c of campaigns) {
+      insertCamp.run(c.id, c.name, c.vpa, c.cat, c.title, c.type, c.val, c.max, c.min, c.cap, validFrom, validUntil);
+    }
+
+    const insertTxn = db.prepare(
+      `INSERT INTO transactions (
+        id, user_id, title, subtitle, kind, category, amount, direction, status,
+        timestamp, created_at, reference_id, payment_source, source_bank_id, coins_earned, cashback_earned
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    bundle.transactions.forEach((t, idx) => {
+      insertTxn.run(
+        t.id,
+        opts.userId,
+        t.title,
+        t.subtitle,
+        t.kind,
+        t.category,
+        t.amount,
+        t.direction,
+        t.status,
+        t.timestamp,
+        now - t.daysAgo * 86_400_000,
+        `TXN${opts.profileSeed.slice(0, 6).toUpperCase()}${String(idx + 1).padStart(3, '0')}`,
+        t.paymentSource,
+        bundle.banks[0]?.id || null,
+        t.coinsEarned,
+        t.cashbackEarned
+      );
+    });
+
+    const vouchers = [
+      { id: `${opts.userId}-v-myntra`, brand: 'Myntra Luxe', title: '₹500 Gift Voucher', cat: 'Shopping', cost: 2500, val: '₹500 OFF', terms: 'Valid on orders above ₹1,999.', hex: '#D6C28A', code: `RUPYO-${opts.profileSeed.slice(0, 4).toUpperCase()}-MYN` },
+      { id: `${opts.userId}-v-swiggy`, brand: 'Swiggy One', title: '₹250 Dining Credit', cat: 'Dining', cost: 1250, val: '₹250 Credit', terms: 'Applicable on orders above ₹799.', hex: '#D6C28A', code: `RUPYO-${opts.profileSeed.slice(0, 4).toUpperCase()}-SWG` },
+      { id: `${opts.userId}-v-bms`, brand: 'BookMyShow', title: 'Movie Pass Voucher', cat: 'Entertainment', cost: 1800, val: 'Up to ₹600', terms: 'Valid on weekend bookings.', hex: '#D6C28A', code: `RUPYO-${opts.profileSeed.slice(0, 4).toUpperCase()}-BMS` },
+    ];
+    const insertVoucher = db.prepare(
+      `INSERT INTO vouchers (
+        id, user_id, brand, title, category, coin_cost, value_label, terms, accent_color, promo_code, redeemed
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`
+    );
+    for (const v of vouchers) {
+      insertVoucher.run(v.id, opts.userId, v.brand, v.title, v.cat, v.cost, v.val, v.terms, v.hex, v.code);
+    }
+
+    const insertNotif = db.prepare(
+      `INSERT INTO notifications (
+        id, user_id, tier, title, message, timestamp, read, target_tab, target_route_json
+      ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)`
+    );
+    const firstCard = bundle.cards[0];
+    if (firstCard) {
+      insertNotif.run(
+        `${opts.userId}-n1`,
+        opts.userId,
+        1,
+        `${firstCard.bankName} Bill Upcoming`,
+        `₹${firstCard.currentDue.toLocaleString('en-IN')} due in ${firstCard.dueOffsetDays} days on card ending ${firstCard.lastFour}.`,
+        'Just now',
+        'cards',
+        JSON.stringify({ view: 'bill-pay', preselectedCategory: 'Credit Card', preselectedCardId: firstCard.id })
+      );
+    }
+    insertNotif.run(
+      `${opts.userId}-n2`,
+      opts.userId,
+      2,
+      'Indicative Score Ready',
+      `Your illustrative profile score is ${opts.cibilScore} (simulated, not bureau-verified).`,
+      'Just now',
+      'home',
+      JSON.stringify({ view: 'score' })
+    );
+  });
+
+  insertAll();
+}
+

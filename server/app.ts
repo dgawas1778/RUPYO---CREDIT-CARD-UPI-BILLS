@@ -16,7 +16,29 @@ import {
   deriveDemoEligibleScore,
   deriveInternalMemberId,
 } from '../shared/demoScore.ts';
-import { ensureServerlessDbReady, flushServerlessDbSnapshot, getDb, seedUserAccount } from './db.ts';
+import {
+  ensureServerlessDbReady,
+  flushServerlessDbSnapshot,
+  getDb,
+  seedPersonalizedUserAccount,
+  seedUserAccount,
+} from './db.ts';
+import {
+  AUTOPAY_FREQUENCIES,
+  BIOMETRIC_PAYMENT_LIMIT_PAISE,
+  BIOMETRIC_PAYMENT_LIMIT_RUPEES,
+  buildRepaymentSchedule,
+  calculateAmortization,
+  computeNextAutopayDate,
+  CREDIT_BUILDER_HABITS,
+  LOAN_OFFER_TEMPLATES,
+  REWARD_PROBABILITY_TABLE,
+  type AutopayFrequency,
+} from '../shared/financeCatalog.ts';
+import {
+  deriveSeededEligibleScore,
+  generateProfileSeed,
+} from './personalization.ts';
 import {
   addDaysIso,
   calculateDueStatus,
@@ -416,13 +438,14 @@ export function createApiApp() {
       | undefined;
     const isLow = forceLowScore || pan === 'WAITL0712X';
     const userId = existing ? existing.id : deriveInternalMemberId(mobile);
-    const cibilScore = isLow ? DEMO_WAITLIST_SCORE : deriveDemoEligibleScore(userId);
+    const profileSeed = generateProfileSeed(userId, mobile);
+    const cibilScore = isLow ? DEMO_WAITLIST_SCORE : deriveSeededEligibleScore(profileSeed);
 
     if (existing) {
       const emailChanged = existing.email.trim().toLowerCase() !== email.trim().toLowerCase();
       db.prepare(
         `UPDATE users SET full_name = ?, email = ?, pan_encrypted = ?, pan_masked = ?,
-         cibil_score = ?, kyc_verified = ?, mpin_hash = ?, biometric_enabled = ?,
+         cibil_score = ?, kyc_verified = ?, mpin_hash = ?, mpin_changed_at = ?, biometric_enabled = ?,
          email_verified = CASE WHEN ? THEN 0 ELSE email_verified END,
          email_verification_pending = CASE WHEN ? THEN 0 ELSE email_verification_pending END
          WHERE id = ?`
@@ -434,13 +457,15 @@ export function createApiApp() {
         cibilScore,
         cibilScore >= 750 ? 1 : 0,
         hashMpin(mpin),
+        Date.now(),
         biometricEnabled ? 1 : 0,
         emailChanged ? 1 : 0,
         emailChanged ? 1 : 0,
         userId
       );
+      db.prepare(`UPDATE payment_auth_grants SET used = 1 WHERE user_id = ? AND used = 0`).run(userId);
     } else {
-      seedUserAccount(db, {
+      seedPersonalizedUserAccount(db, {
         userId,
         mobile,
         fullName,
@@ -448,6 +473,7 @@ export function createApiApp() {
         pan,
         mpin,
         cibilScore,
+        profileSeed,
       });
       db.prepare(`UPDATE users SET biometric_enabled = ? WHERE id = ?`).run(biometricEnabled ? 1 : 0, userId);
     }
@@ -480,6 +506,83 @@ export function createApiApp() {
       return;
     }
     res.json({ verified: true, demoVaultAuthorized: Boolean(check.demoVaultAuthorized) });
+  });
+
+  // Authoritative payment authorization grant endpoint (enforces ₹5,000 biometric cap server-side)
+  app.post('/api/auth/authorize-payment', authMiddleware, rateLimit(30, 60_000), (req: AuthedRequest, res) => {
+    const db = req.db || getDb();
+    const userId = req.userId!;
+    const method = String(req.body?.method || 'mpin');
+    const purpose = String(req.body?.purpose || 'payment').slice(0, 40);
+    const amountRaw = Number(req.body?.amount || 0);
+    if (!Number.isFinite(amountRaw) || amountRaw <= 0) {
+      res.status(400).json({ error: 'Valid positive transaction amount is required.' });
+      return;
+    }
+    const amountPaise = Math.round(amountRaw * 100);
+
+    if (!['mpin', 'biometric', 'debit_otp', 'netbanking'].includes(method)) {
+      res.status(400).json({ error: 'Unsupported authorization method.' });
+      return;
+    }
+
+    if (method === 'biometric') {
+      if (amountPaise > BIOMETRIC_PAYMENT_LIMIT_PAISE) {
+        res.status(403).json({
+          error: `Biometric authorization is available only for payments up to ₹${BIOMETRIC_PAYMENT_LIMIT_RUPEES.toLocaleString('en-IN')}. Please use your 4-digit MPIN.`,
+          code: 'BIOMETRIC_LIMIT_EXCEEDED',
+          limit: BIOMETRIC_PAYMENT_LIMIT_RUPEES,
+        });
+        return;
+      }
+      const user = db
+        .prepare(`SELECT biometric_enabled FROM users WHERE id = ?`)
+        .get(userId) as { biometric_enabled: number } | undefined;
+      if (!user || !user.biometric_enabled) {
+        res.status(403).json({ error: 'Biometric authorization is not enabled for this account. Please use MPIN.' });
+        return;
+      }
+    } else if (method === 'mpin') {
+      const mpin = String(req.body?.mpin || '');
+      const check = verifyUserMpinWithLockout(db, userId, mpin, { allowDemoVaultPin: true });
+      if (!check.ok) {
+        res.status(check.statusCode).json({ error: check.error || 'Incorrect 4-digit MPIN.' });
+        return;
+      }
+    } else if (method === 'debit_otp') {
+      const simOtp = String(req.body?.simulatedOtp || '').replace(/\D/g, '');
+      const cardLast4 = String(req.body?.cardLast4 || '').replace(/\D/g, '');
+      if (cardLast4.length !== 4) {
+        res.status(400).json({ error: 'Enter valid debit card details.' });
+        return;
+      }
+      if (simOtp.length !== 6) {
+        res.status(400).json({ error: 'Enter the 6-digit simulated verification code.' });
+        return;
+      }
+    } else if (method === 'netbanking') {
+      const bankName = String(req.body?.bankName || '').trim();
+      const confirmed = Boolean(req.body?.confirmed);
+      if (!bankName || !confirmed) {
+        res.status(400).json({ error: 'Select a bank and confirm the simulated net banking request.' });
+        return;
+      }
+    }
+
+    const now = Date.now();
+    const grantId = `pag_${crypto.randomUUID()}`;
+    db.prepare(
+      `INSERT INTO payment_auth_grants (id, user_id, method, amount_paise, purpose, expires_at, used, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, 0, ?)`
+    ).run(grantId, userId, method, amountPaise, purpose, now + 120_000, now);
+
+    res.json({
+      authorized: true,
+      authGrantId: grantId,
+      method,
+      amountPaise,
+      expiresInSeconds: 120,
+    });
   });
 
   // ============================================================================
@@ -554,16 +657,19 @@ export function createApiApp() {
       return;
     }
 
+    const now = Date.now();
     db.transaction(() => {
       db.prepare(`UPDATE mpin_change_tickets SET used = 1 WHERE id = ?`).run(ticket.id);
+      db.prepare(`UPDATE mpin_change_tickets SET used = 1 WHERE user_id = ? AND used = 0`).run(userId);
+      db.prepare(`UPDATE payment_auth_grants SET used = 1 WHERE user_id = ? AND used = 0`).run(userId);
       db.prepare(
-        `UPDATE users SET mpin_hash = ?, mpin_failed_attempts = 0, mpin_locked_until = NULL WHERE id = ?`
-      ).run(hashMpin(newMpin), userId);
+        `UPDATE users SET mpin_hash = ?, mpin_changed_at = ?, mpin_failed_attempts = 0, mpin_locked_until = NULL WHERE id = ?`
+      ).run(hashMpin(newMpin), now, userId);
     })();
 
     res.json({
       ok: true,
-      message: 'Your MPIN has been updated successfully.',
+      message: 'Your MPIN has been updated. Your previous MPIN is now invalid.',
       state: buildClientState(db, userId),
     });
   });
@@ -632,10 +738,13 @@ export function createApiApp() {
       return;
     }
 
+    const now = Date.now();
     db.transaction(() => {
       db.prepare(
-        `UPDATE users SET mpin_hash = ?, mpin_failed_attempts = 0, mpin_locked_until = NULL WHERE id = ?`
-      ).run(hashMpin(newMpin), targetUser!.id);
+        `UPDATE users SET mpin_hash = ?, mpin_changed_at = ?, mpin_failed_attempts = 0, mpin_locked_until = NULL WHERE id = ?`
+      ).run(hashMpin(newMpin), now, targetUser!.id);
+      db.prepare(`UPDATE mpin_change_tickets SET used = 1 WHERE user_id = ? AND used = 0`).run(targetUser!.id);
+      db.prepare(`UPDATE payment_auth_grants SET used = 1 WHERE user_id = ? AND used = 0`).run(targetUser!.id);
       if (currentSessionId) {
         db.prepare(`UPDATE auth_sessions SET revoked = 1 WHERE user_id = ? AND id != ?`).run(
           targetUser!.id,
@@ -1250,6 +1359,39 @@ export function createApiApp() {
     const amountPaise = amountCheck.amountPaise;
     const amount = amountCheck.normalizedAmount;
     const formattedAmount = amountCheck.formatted || formatPaiseINR(amountPaise);
+    const authMethod = req.body?.authMethod ? String(req.body.authMethod) : undefined;
+    const authGrantId = req.body?.authGrantId ? String(req.body.authGrantId).trim() : '';
+
+    // Server-side biometric threshold enforcement
+    if (authMethod === 'biometric' && amountPaise > BIOMETRIC_PAYMENT_LIMIT_PAISE) {
+      res.status(403).json({
+        error: `Biometric authorization is available only for payments up to ₹${BIOMETRIC_PAYMENT_LIMIT_RUPEES.toLocaleString('en-IN')}. Please use your 4-digit MPIN.`,
+        code: 'BIOMETRIC_LIMIT_EXCEEDED',
+      });
+      return;
+    }
+
+    if (authGrantId) {
+      const grant = db
+        .prepare(`SELECT id, user_id, method, amount_paise, expires_at, used FROM payment_auth_grants WHERE id = ?`)
+        .get(authGrantId) as
+        | { id: string; user_id: string; method: string; amount_paise: number; expires_at: number; used: number }
+        | undefined;
+      if (!grant || grant.user_id !== userId || grant.used || Date.now() > grant.expires_at) {
+        res.status(403).json({ error: 'Payment authorization expired or invalid. Please re-authorize.' });
+        return;
+      }
+      if (Math.abs(grant.amount_paise - amountPaise) > 1) {
+        res.status(403).json({ error: 'Payment amount does not match the authorized amount.' });
+        return;
+      }
+      if (grant.method === 'biometric' && amountPaise > BIOMETRIC_PAYMENT_LIMIT_PAISE) {
+        res.status(403).json({ error: 'Biometric authorization cannot exceed ₹5,000.' });
+        return;
+      }
+      db.prepare(`UPDATE payment_auth_grants SET used = 1 WHERE id = ?`).run(grant.id);
+    }
+
     // Outcomes are strictly generated by the centralized server simulation engine (never client-selected)
     const simulated = generateSimulatedPaymentOutcome();
 
@@ -1522,13 +1664,46 @@ export function createApiApp() {
     const sourceBankId = String(req.body?.sourceBankId || '');
     const paymentMethod = String(req.body?.paymentMethod || 'UPI');
     const amount = Math.round(Number(req.body?.amount || 0));
-    // Outcomes are strictly generated by the centralized server simulation engine (never client-selected)
-    const simulated = generateSimulatedPaymentOutcome();
+    const authMethod = req.body?.authMethod ? String(req.body.authMethod) : undefined;
+    const authGrantId = req.body?.authGrantId ? String(req.body.authGrantId).trim() : '';
 
     if (!category || !billerName || !Number.isFinite(amount) || amount <= 0) {
       res.status(400).json({ error: 'Valid biller details and positive payment amount required.' });
       return;
     }
+
+    const billAmountPaise = amount * 100;
+    if (authMethod === 'biometric' && billAmountPaise > BIOMETRIC_PAYMENT_LIMIT_PAISE) {
+      res.status(403).json({
+        error: `Biometric authorization is available only for payments up to ₹${BIOMETRIC_PAYMENT_LIMIT_RUPEES.toLocaleString('en-IN')}. Please use your 4-digit MPIN.`,
+        code: 'BIOMETRIC_LIMIT_EXCEEDED',
+      });
+      return;
+    }
+
+    if (authGrantId) {
+      const grant = db
+        .prepare(`SELECT id, user_id, method, amount_paise, expires_at, used FROM payment_auth_grants WHERE id = ?`)
+        .get(authGrantId) as
+        | { id: string; user_id: string; method: string; amount_paise: number; expires_at: number; used: number }
+        | undefined;
+      if (!grant || grant.user_id !== userId || grant.used || Date.now() > grant.expires_at) {
+        res.status(403).json({ error: 'Payment authorization expired or invalid. Please re-authorize.' });
+        return;
+      }
+      if (Math.abs(grant.amount_paise - billAmountPaise) > 100) {
+        res.status(403).json({ error: 'Payment amount does not match the authorized amount.' });
+        return;
+      }
+      if (grant.method === 'biometric' && billAmountPaise > BIOMETRIC_PAYMENT_LIMIT_PAISE) {
+        res.status(403).json({ error: 'Biometric authorization cannot exceed ₹5,000.' });
+        return;
+      }
+      db.prepare(`UPDATE payment_auth_grants SET used = 1 WHERE id = ?`).run(grant.id);
+    }
+
+    // Outcomes are strictly generated by the centralized server simulation engine (never client-selected)
+    const simulated = generateSimulatedPaymentOutcome();
 
     if (idempotencyKey) {
       const existing = db
@@ -2256,51 +2431,82 @@ export function createApiApp() {
     });
   });
 
-  app.post('/api/credit-builder/toggle-goal', authMiddleware, (_req: AuthedRequest, res) => {
-    res.status(403).json({
-      error: 'Credit Builder checklist items are calculated automatically from account data and cannot be toggled manually.',
-    });
+  app.post('/api/credit-builder/toggle-goal', authMiddleware, (req: AuthedRequest, res) => {
+    const db = req.db || getDb();
+    const userId = req.userId!;
+    const actionId = String(req.body?.goalId || req.body?.actionId || '').trim();
+    const validHabit = CREDIT_BUILDER_HABITS.find((h) => h.id === actionId);
+    if (!validHabit) {
+      res.status(400).json({ error: 'Invalid Credit Builder activity.' });
+      return;
+    }
+    const existing = db
+      .prepare(`SELECT completed FROM credit_builder_actions WHERE user_id = ? AND action_id = ?`)
+      .get(userId, actionId) as { completed: number } | undefined;
+    const nextCompleted = existing ? (existing.completed ? 0 : 1) : 1;
+    db.prepare(
+      `INSERT INTO credit_builder_actions (user_id, action_id, completed, updated_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(user_id, action_id) DO UPDATE SET completed = excluded.completed, updated_at = excluded.updated_at`
+    ).run(userId, actionId, nextCompleted, Date.now());
+    res.json({ ok: true, actionId, completed: Boolean(nextCompleted), state: buildClientState(db, userId) });
   });
+
+  // Helper: server-side weighted reward roll using configurable REWARD_PROBABILITY_TABLE
+  function rollWeightedReward() {
+    const totalWeight = REWARD_PROBABILITY_TABLE.reduce((sum, s) => sum + s.weight, 0);
+    const ticket = crypto.randomInt(0, totalWeight);
+    let cursor = 0;
+    for (let i = 0; i < REWARD_PROBABILITY_TABLE.length; i++) {
+      cursor += REWARD_PROBABILITY_TABLE[i].weight;
+      if (ticket < cursor) {
+        return { index: i, segment: REWARD_PROBABILITY_TABLE[i] };
+      }
+    }
+    return { index: 0, segment: REWARD_PROBABILITY_TABLE[0] };
+  }
 
   app.post('/api/rewards/spin', authMiddleware, (req: AuthedRequest, res) => {
     const db = req.db || getDb();
     const userId = req.userId!;
-    const segments = [
-      { label: '500 Coins', coins: 500 },
-      { label: '1,500 Coins', coins: 1500 },
-      { label: '250 Coins', coins: 250 },
-      { label: '2,500 Coins', coins: 2500 },
-      { label: '750 Coins', coins: 750 },
-      { label: '5,000 Jackpot', coins: 5000 },
-    ];
+    const todayIso = getTodayIsoDate();
+
     const result = db.transaction(() => {
-      const user = db.prepare(`SELECT spin_remaining FROM users WHERE id = ?`).get(userId) as {
-        spin_remaining: number;
-      };
-      if (!user || user.spin_remaining <= 0) {
-        return { ok: false, error: 'No spins remaining.' };
+      const user = db
+        .prepare(`SELECT last_spin_date FROM users WHERE id = ?`)
+        .get(userId) as { last_spin_date: string | null } | undefined;
+      if (!user) {
+        return { ok: false, error: 'Account not found.' };
       }
-      const chosenIdx = crypto.randomInt(0, segments.length);
-      const prize = segments[chosenIdx];
+      if (user.last_spin_date === todayIso) {
+        return { ok: false, error: 'Daily spin already used. Come back tomorrow.' };
+      }
+      const { index: chosenIdx, segment: prize } = rollWeightedReward();
       const now = Date.now();
       db.prepare(
-        `UPDATE users SET spin_remaining = spin_remaining - 1, rewards_balance = rewards_balance + ?, last_reward_label = ? WHERE id = ?`
-      ).run(prize.coins, prize.label, userId);
+        `UPDATE users SET spin_remaining = 0, last_spin_date = ?, rewards_balance = rewards_balance + ?, last_reward_label = ? WHERE id = ?`
+      ).run(todayIso, prize.coins, prize.label, userId);
       db.prepare(
-        `INSERT INTO transactions (
-          id, user_id, title, subtitle, kind, category, amount, direction, status,
-          timestamp, created_at, reference_id, payment_source, coins_earned
-        ) VALUES (?, ?, 'Spin & Win Bonus', ?, 'Reward', 'Rewards', ?, 'credit', 'Success', 'Just now', ?, ?, 'RUPYO Rewards', ?)`
-      ).run(
-        `txn-${crypto.randomUUID().slice(0, 8)}`,
-        userId,
-        `Reward Wheel · ${prize.label}`,
-        prize.coins,
-        now,
-        `SPIN-${now.toString().slice(-6)}`,
-        prize.coins
-      );
-      return { ok: true, chosenIdx, prize };
+        `INSERT INTO reward_claims (id, user_id, reward_type, claim_date, outcome_label, coins_awarded, created_at)
+         VALUES (?, ?, 'spin', ?, ?, ?, ?)`
+      ).run(`rc-${crypto.randomUUID().slice(0, 8)}`, userId, todayIso, prize.label, prize.coins, now);
+      if (prize.coins > 0) {
+        db.prepare(
+          `INSERT INTO transactions (
+            id, user_id, title, subtitle, kind, category, amount, direction, status,
+            timestamp, created_at, reference_id, payment_source, coins_earned
+          ) VALUES (?, ?, 'Spin Wheel Reward', ?, 'Reward', 'Rewards', ?, 'credit', 'Success', 'Just now', ?, ?, 'RUPYO Rewards', ?)`
+        ).run(
+          `txn-${crypto.randomUUID().slice(0, 8)}`,
+          userId,
+          `Daily Spin · ${prize.label}`,
+          prize.coins,
+          now,
+          `SPIN-${now.toString().slice(-6)}`,
+          prize.coins
+        );
+      }
+      return { ok: true, chosenIdx, prize: { id: prize.id, label: prize.label, coins: prize.coins } };
     })();
 
     if (!result.ok) {
@@ -2313,25 +2519,44 @@ export function createApiApp() {
   app.post('/api/rewards/scratch', authMiddleware, (req: AuthedRequest, res) => {
     const db = req.db || getDb();
     const userId = req.userId!;
+    const todayIso = getTodayIsoDate();
+
     const result = db.transaction(() => {
-      const user = db.prepare(`SELECT scratch_available FROM users WHERE id = ?`).get(userId) as {
-        scratch_available: number;
-      };
-      if (!user || !user.scratch_available) {
-        return { ok: false, error: 'Scratch card already claimed.' };
+      const user = db
+        .prepare(`SELECT last_scratch_date FROM users WHERE id = ?`)
+        .get(userId) as { last_scratch_date: string | null } | undefined;
+      if (!user) {
+        return { ok: false, error: 'Account not found.' };
       }
-      const coins = 1000;
+      if (user.last_scratch_date === todayIso) {
+        return { ok: false, error: 'Daily scratch card already claimed. Come back tomorrow.' };
+      }
+      const { segment: prize } = rollWeightedReward();
       const now = Date.now();
       db.prepare(
-        `UPDATE users SET scratch_available = 0, rewards_balance = rewards_balance + ?, last_reward_label = '1,000 Bonus Coins' WHERE id = ?`
-      ).run(coins, userId);
+        `UPDATE users SET scratch_available = 0, last_scratch_date = ?, rewards_balance = rewards_balance + ?, last_reward_label = ? WHERE id = ?`
+      ).run(todayIso, prize.coins, prize.label, userId);
       db.prepare(
-        `INSERT INTO transactions (
-          id, user_id, title, subtitle, kind, category, amount, direction, status,
-          timestamp, created_at, reference_id, payment_source, coins_earned
-        ) VALUES (?, ?, 'Mystery Scratch Card', 'Claimed · 1,000 Bonus Coins', 'Reward', 'Rewards', ?, 'credit', 'Success', 'Just now', ?, ?, 'RUPYO Rewards', ?)`
-      ).run(`txn-${crypto.randomUUID().slice(0, 8)}`, userId, coins, now, `SCR-${now.toString().slice(-6)}`, coins);
-      return { ok: true, coins };
+        `INSERT INTO reward_claims (id, user_id, reward_type, claim_date, outcome_label, coins_awarded, created_at)
+         VALUES (?, ?, 'scratch', ?, ?, ?, ?)`
+      ).run(`rc-${crypto.randomUUID().slice(0, 8)}`, userId, todayIso, prize.label, prize.coins, now);
+      if (prize.coins > 0) {
+        db.prepare(
+          `INSERT INTO transactions (
+            id, user_id, title, subtitle, kind, category, amount, direction, status,
+            timestamp, created_at, reference_id, payment_source, coins_earned
+          ) VALUES (?, ?, 'Scratch Card Reward', ?, 'Reward', 'Rewards', ?, 'credit', 'Success', 'Just now', ?, ?, 'RUPYO Rewards', ?)`
+        ).run(
+          `txn-${crypto.randomUUID().slice(0, 8)}`,
+          userId,
+          `Daily Scratch · ${prize.label}`,
+          prize.coins,
+          now,
+          `SCR-${now.toString().slice(-6)}`,
+          prize.coins
+        );
+      }
+      return { ok: true, coins: prize.coins, label: prize.label };
     })();
 
     if (!result.ok) {
@@ -2339,6 +2564,286 @@ export function createApiApp() {
       return;
     }
     res.json({ ...result, state: buildClientState(db, userId) });
+  });
+
+  // ============================================================================
+  // AUTOPAY MANDATES (MPIN-GATED, SIMULATED RECURRING MANAGEMENT)
+  // ============================================================================
+  app.get('/api/autopay', authMiddleware, (req: AuthedRequest, res) => {
+    const db = req.db || getDb();
+    const userId = req.userId!;
+    const state = buildClientState(db, userId);
+    res.json({
+      mandates: state?.autopayMandates || [],
+      executions: state?.autopayExecutions || [],
+    });
+  });
+
+  app.post('/api/autopay', authMiddleware, rateLimit(20, 60_000), (req: AuthedRequest, res) => {
+    const db = req.db || getDb();
+    const userId = req.userId!;
+    const mpin = String(req.body?.mpin || '');
+    const check = verifyUserMpinWithLockout(db, userId, mpin, { allowDemoVaultPin: true });
+    if (!check.ok) {
+      res.status(check.statusCode).json({ error: check.error || 'Incorrect 4-digit MPIN.' });
+      return;
+    }
+
+    const category = String(req.body?.category || '').trim();
+    const billerName = String(req.body?.billerName || '').trim();
+    const consumerNumber = String(req.body?.consumerNumber || '').trim();
+    const bankAccountId = String(req.body?.bankAccountId || '').trim();
+    const amount = Math.round(Number(req.body?.amount || 0));
+    const maxAmount = Math.max(amount, Math.round(Number(req.body?.maxAmount || amount)));
+    const frequency = String(req.body?.frequency || 'Monthly') as AutopayFrequency;
+    const startDate = String(req.body?.startDate || getTodayIsoDate());
+    const endDate = req.body?.endDate ? String(req.body.endDate) : null;
+
+    if (!category || !billerName || !bankAccountId || amount <= 0) {
+      res.status(400).json({ error: 'Complete all required Autopay mandate fields.' });
+      return;
+    }
+    if (!AUTOPAY_FREQUENCIES.includes(frequency)) {
+      res.status(400).json({ error: 'Select a valid payment frequency.' });
+      return;
+    }
+    const bank = db
+      .prepare(`SELECT id FROM bank_accounts WHERE id = ? AND user_id = ?`)
+      .get(bankAccountId, userId);
+    if (!bank) {
+      res.status(404).json({ error: 'Selected linked bank account not found.' });
+      return;
+    }
+
+    const now = Date.now();
+    const mandateId = `ap-${crypto.randomUUID().slice(0, 8)}`;
+    const nextRunDate = computeNextAutopayDate(startDate, frequency);
+    db.transaction(() => {
+      db.prepare(
+        `INSERT INTO autopay_mandates (
+          id, user_id, category, biller_name, consumer_number, bank_account_id,
+          amount, max_amount, frequency, start_date, end_date, next_run_date,
+          status, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Active', ?, ?)`
+      ).run(
+        mandateId,
+        userId,
+        category,
+        billerName,
+        consumerNumber,
+        bankAccountId,
+        amount,
+        maxAmount,
+        frequency,
+        startDate,
+        endDate,
+        nextRunDate,
+        now,
+        now
+      );
+      db.prepare(
+        `INSERT INTO autopay_executions (
+          id, mandate_id, user_id, amount, status, run_date, reference_id, note, created_at
+        ) VALUES (?, ?, ?, ?, 'Scheduled', ?, ?, 'Simulated mandate created — no live auto-debit enabled.', ?)`
+      ).run(
+        `apex-${crypto.randomUUID().slice(0, 8)}`,
+        mandateId,
+        userId,
+        amount,
+        nextRunDate,
+        `MND-${now.toString().slice(-6)}`,
+        now
+      );
+    })();
+
+    res.json({ ok: true, mandateId, state: buildClientState(db, userId) });
+  });
+
+  app.post('/api/autopay/:id/status', authMiddleware, rateLimit(20, 60_000), (req: AuthedRequest, res) => {
+    const db = req.db || getDb();
+    const userId = req.userId!;
+    const status = String(req.body?.status || '');
+    const mpin = String(req.body?.mpin || '');
+
+    if (!['Active', 'Paused', 'Cancelled'].includes(status)) {
+      res.status(400).json({ error: 'Invalid mandate status.' });
+      return;
+    }
+    const check = verifyUserMpinWithLockout(db, userId, mpin, { allowDemoVaultPin: true });
+    if (!check.ok) {
+      res.status(check.statusCode).json({ error: check.error || 'Incorrect 4-digit MPIN.' });
+      return;
+    }
+
+    const mandate = db
+      .prepare(`SELECT id, amount, next_run_date FROM autopay_mandates WHERE id = ? AND user_id = ?`)
+      .get(req.params.id, userId) as { id: string; amount: number; next_run_date: string } | undefined;
+    if (!mandate) {
+      res.status(404).json({ error: 'Autopay mandate not found.' });
+      return;
+    }
+
+    const now = Date.now();
+    db.transaction(() => {
+      db.prepare(`UPDATE autopay_mandates SET status = ?, updated_at = ? WHERE id = ? AND user_id = ?`).run(
+        status,
+        now,
+        mandate.id,
+        userId
+      );
+      db.prepare(
+        `INSERT INTO autopay_executions (
+          id, mandate_id, user_id, amount, status, run_date, reference_id, note, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        `apex-${crypto.randomUUID().slice(0, 8)}`,
+        mandate.id,
+        userId,
+        mandate.amount,
+        status,
+        mandate.next_run_date,
+        `MND-${now.toString().slice(-6)}`,
+        `Mandate updated to ${status} (simulated).`,
+        now
+      );
+    })();
+
+    res.json({ ok: true, state: buildClientState(db, userId) });
+  });
+
+  // ============================================================================
+  // LOAN APPLICATIONS (INDICATIVE WORKFLOW WITH EXACT AMORTISATION)
+  // ============================================================================
+  app.get('/api/loans/applications', authMiddleware, (req: AuthedRequest, res) => {
+    const db = req.db || getDb();
+    const state = buildClientState(db, req.userId!);
+    res.json({ applications: state?.loanApplications || [] });
+  });
+
+  app.post('/api/loans/applications', authMiddleware, rateLimit(15, 60_000), (req: AuthedRequest, res) => {
+    const db = req.db || getDb();
+    const userId = req.userId!;
+    const offerId = String(req.body?.offerId || '');
+    const applicantName = String(req.body?.applicantName || '').trim();
+    const employmentType = String(req.body?.employmentType || 'Salaried').trim();
+    const monthlyIncome = Math.round(Number(req.body?.monthlyIncome || 0));
+    const requestedAmount = Math.round(Number(req.body?.requestedAmount || 0));
+    const tenureMonths = Math.round(Number(req.body?.tenureMonths || 0));
+    const consentAccepted = Boolean(req.body?.consentAccepted);
+
+    const offer = LOAN_OFFER_TEMPLATES.find((o) => o.id === offerId);
+    if (!offer) {
+      res.status(404).json({ error: 'Selected loan offer not found.' });
+      return;
+    }
+    if (applicantName.length < 2 || monthlyIncome < 10000) {
+      res.status(400).json({ error: 'Enter applicant name and monthly income (minimum ₹10,000).' });
+      return;
+    }
+    if (requestedAmount < offer.minAmount || requestedAmount > offer.maxAmount) {
+      res.status(400).json({
+        error: `Requested amount must be between ₹${offer.minAmount.toLocaleString('en-IN')} and ₹${offer.maxAmount.toLocaleString('en-IN')}.`,
+      });
+      return;
+    }
+    if (!offer.tenureOptions.includes(tenureMonths)) {
+      res.status(400).json({ error: 'Select one of the available loan tenures.' });
+      return;
+    }
+    if (!consentAccepted) {
+      res.status(400).json({ error: 'Please accept the simulated soft-eligibility enquiry consent.' });
+      return;
+    }
+
+    const user = db.prepare(`SELECT cibil_score FROM users WHERE id = ?`).get(userId) as
+      | { cibil_score: number }
+      | undefined;
+    const score = user?.cibil_score ?? 750;
+    const calc = calculateAmortization(requestedAmount, offer.indicativeRate, tenureMonths);
+    const startIso = addDaysIso(getTodayIsoDate(), 30);
+    const schedule = buildRepaymentSchedule(requestedAmount, offer.indicativeRate, tenureMonths, startIso, 12);
+    const now = Date.now();
+    const id = `loanapp-${crypto.randomUUID().slice(0, 8)}`;
+
+    db.prepare(
+      `INSERT INTO loan_applications (
+        id, user_id, offer_id, lender, category, applicant_name, employment_type, monthly_income,
+        requested_amount, tenure_months, indicative_rate, monthly_emi, total_interest, total_repayment,
+        outstanding_principal, repayment_start_date, next_instalment_date, schedule_json,
+        consent_accepted, enquiry_type, status, decision_note, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'simulated_soft', 'Submitted', ?, ?, ?)`
+    ).run(
+      id,
+      userId,
+      offer.id,
+      offer.lender,
+      offer.category,
+      applicantName,
+      employmentType,
+      monthlyIncome,
+      requestedAmount,
+      tenureMonths,
+      offer.indicativeRate,
+      calc.monthlyEmi,
+      calc.totalInterest,
+      calc.totalRepayment,
+      requestedAmount,
+      startIso,
+      startIso,
+      JSON.stringify(schedule),
+      `Simulated soft enquiry recorded against indicative score ${score}. No real bureau hard enquiry performed.`,
+      now,
+      now
+    );
+
+    res.json({ ok: true, applicationId: id, status: 'Submitted', state: buildClientState(db, userId) });
+  });
+
+  app.post('/api/loans/applications/:id/advance', authMiddleware, (req: AuthedRequest, res) => {
+    const db = req.db || getDb();
+    const userId = req.userId!;
+    const row = db
+      .prepare(`SELECT * FROM loan_applications WHERE id = ? AND user_id = ?`)
+      .get(req.params.id, userId) as any;
+    if (!row) {
+      res.status(404).json({ error: 'Loan application not found.' });
+      return;
+    }
+
+    const user = db.prepare(`SELECT cibil_score FROM users WHERE id = ?`).get(userId) as { cibil_score: number } | undefined;
+    const score = user?.cibil_score ?? 750;
+    const offer = LOAN_OFFER_TEMPLATES.find((o) => o.id === row.offer_id);
+    const minScore = offer?.minScore ?? 700;
+    const emiAffordable = row.monthly_emi <= row.monthly_income * 0.55;
+    const now = Date.now();
+
+    let nextStatus = row.status;
+    let note = row.decision_note;
+
+    if (row.status === 'Submitted') {
+      nextStatus = 'Under Review';
+      note = 'Indicative eligibility review in progress (simulated).';
+    } else if (row.status === 'Under Review') {
+      if (score >= minScore && emiAffordable) {
+        nextStatus = 'Approved – Indicative';
+        note = `Approved – Indicative based on score ${score} and income profile. Not an actual lender sanction.`;
+      } else {
+        nextStatus = 'Rejected – Indicative';
+        note =
+          score < minScore
+            ? `Indicative threshold requires score ${minScore}+ (current indicative score: ${score}).`
+            : 'Estimated monthly EMI exceeds 55% of stated monthly income.';
+      }
+    }
+
+    db.prepare(`UPDATE loan_applications SET status = ?, decision_note = ?, updated_at = ? WHERE id = ? AND user_id = ?`).run(
+      nextStatus,
+      note,
+      now,
+      row.id,
+      userId
+    );
+    res.json({ ok: true, status: nextStatus, decisionNote: note, state: buildClientState(db, userId) });
   });
 
   app.post('/api/rewards/vouchers/:voucherId/redeem', authMiddleware, (req: AuthedRequest, res) => {
@@ -2739,6 +3244,14 @@ export function createApiApp() {
     });
   });
 
+  app.get('/api/support/config', authMiddleware, (_req: AuthedRequest, res) => {
+    const supportEmail = (process.env.SUPPORT_EMAIL || '').trim();
+    res.json({
+      supportEmailConfigured: Boolean(supportEmail),
+      supportEmail: supportEmail || null,
+    });
+  });
+
   app.post('/api/support/tickets/:ticketId/escalate', authMiddleware, (req: AuthedRequest, res) => {
     const db = req.db || getDb();
     const userId = req.userId!;
@@ -2764,9 +3277,11 @@ export function createApiApp() {
       return;
     }
 
+    const supportEmail = (process.env.SUPPORT_EMAIL || '').trim();
     const now = Date.now();
-    const note =
-      'Escalation request recorded for Tier-2 support with your full chat history, category, and masked references. No live human agent is connected in this demo.';
+    const note = supportEmail
+      ? 'Your issue has been forwarded for Tier-2 assistance. You can also contact our support team at the email address below using your ticket ID.'
+      : 'Your issue has been forwarded for Tier-2 assistance. Direct support email contact details are currently unavailable.';
 
     if (ticket.status !== 'Escalated') {
       db.transaction(() => {
@@ -2798,6 +3313,8 @@ export function createApiApp() {
     res.json({
       ticket: formatSupportTicketRow(db, updated),
       messages: loadSupportMessages(db, ticket.id),
+      supportEmailConfigured: Boolean(supportEmail),
+      supportEmail: supportEmail || null,
     });
   });
 

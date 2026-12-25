@@ -11,6 +11,7 @@ import { AppProvider, useApp } from './context/AppContext';
 import { CardsScreen } from './screens/cards/CardsScreen';
 import { DashboardScreen } from './screens/dashboard/DashboardScreen';
 import { OnboardingFlow } from './screens/onboarding/OnboardingFlow';
+import { AutopayScreen } from './screens/pay/AutopayScreen';
 import { PayScreen } from './screens/pay/PayScreen';
 import { NotificationsScreen } from './screens/profile/NotificationsScreen';
 import { BankAccountsScreen } from './screens/profile/BankAccountsScreen';
@@ -19,6 +20,7 @@ import { SupportChatScreen } from './screens/profile/SupportChatScreen';
 import { SupportScreen } from './screens/profile/SupportScreen';
 import { ProtectScreen } from './screens/protect/ProtectScreen';
 import { RewardsScreen } from './screens/rewards/RewardsScreen';
+import { CreditBuilderScreen } from './screens/score/CreditBuilderScreen';
 import { ScoreScreen } from './screens/score/ScoreScreen';
 
 const RupyoShell: React.FC = () => {
@@ -31,6 +33,8 @@ const RupyoShell: React.FC = () => {
 
     if (subRoute.view === 'protect') return <ProtectScreen />;
     if (subRoute.view === 'score') return <ScoreScreen />;
+    if (subRoute.view === 'credit-builder') return <CreditBuilderScreen />;
+    if (subRoute.view === 'autopay') return <AutopayScreen />;
     if (subRoute.view === 'notifications') return <NotificationsScreen />;
     if (subRoute.view === 'support') return <SupportScreen />;
     if (subRoute.view === 'support-chat') return <SupportChatScreen initialTicketId={subRoute.ticketId} />;

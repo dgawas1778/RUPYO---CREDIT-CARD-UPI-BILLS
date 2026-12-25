@@ -34,9 +34,10 @@ const simplifyCreditGoal = (title: string): string => {
 };
 
 export const ScoreScreen: React.FC = () => {
-  const { state, goBack, setSelectedBureau, showToast } = useApp();
+  const { state, goBack, openRoute, setSelectedBureau, showToast } = useApp();
 
   const report = state.bureauReports[state.selectedBureau];
+  const canonicalScore = state.selectedBureau === 'CIBIL' ? state.userProfile.cibilScore : report.score;
   const [paydownAmount, setPaydownAmount] = useState(0);
   const [simulateNewCard, setSimulateNewCard] = useState(false);
   const [pdfPreviewOpen, setPdfPreviewOpen] = useState(false);
@@ -44,8 +45,8 @@ export const ScoreScreen: React.FC = () => {
 
   const utilizationBoost = Math.round((paydownAmount / 10000) * 3);
   const inquiryPenalty = simulateNewCard ? -8 : 0;
-  const projectedScore = Math.min(900, Math.max(300, report.score + utilizationBoost + inquiryPenalty));
-  const delta = projectedScore - report.score;
+  const projectedScore = Math.min(900, Math.max(300, canonicalScore + utilizationBoost + inquiryPenalty));
+  const delta = projectedScore - canonicalScore;
 
   const progress = (projectedScore - 300) / 600;
   const circumference = 2 * Math.PI * 56;
@@ -249,6 +250,14 @@ export const ScoreScreen: React.FC = () => {
           <strong className="text-[var(--rupyo-text)]">{state.creditBuilder.utilizationTargetPct}%</strong>. Updated
           automatically from available account and simulated demonstration data.
         </p>
+
+        <button
+          type="button"
+          onClick={() => openRoute({ view: 'credit-builder' })}
+          className="w-full btn-secondary text-xs font-semibold"
+        >
+          Open Credit Builder Programme
+        </button>
 
         <div className="divide-y divide-[var(--rupyo-border)]">
           {state.creditBuilder.monthlyChecklist.map((goal) => (

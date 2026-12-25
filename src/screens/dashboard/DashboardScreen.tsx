@@ -152,7 +152,7 @@ export const DashboardScreen: React.FC = () => {
             <img
               src={RUPYO_APP_ICON_URL}
               alt="RUPYO"
-              className="w-10 h-10 rounded-[12px] object-cover border border-[var(--rupyo-border)] bg-[#0A0A0A]"
+              className="w-10 h-10 rounded-[12px] object-cover bg-black"
             />
           )}
           <div>
