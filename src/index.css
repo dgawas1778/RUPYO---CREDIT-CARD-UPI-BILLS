@@ -264,6 +264,53 @@
   will-change: transform;
 }
 
+/* Introductory floating metallic card (compositor-only, restrained) */
+@keyframes rupyo-card-float {
+  0%, 100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(0, -6px, 0);
+  }
+}
+
+@keyframes rupyo-card-sheen {
+  0% {
+    transform: translateX(-115%) skewX(-18deg);
+    opacity: 0;
+  }
+  18% {
+    opacity: 0.75;
+  }
+  42% {
+    transform: translateX(150%) skewX(-18deg);
+    opacity: 0;
+  }
+  100% {
+    transform: translateX(150%) skewX(-18deg);
+    opacity: 0;
+  }
+}
+
+.intro-card-float {
+  animation: rupyo-card-float 6.4s ease-in-out infinite;
+  will-change: transform;
+}
+
+.intro-card-sheen {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(232, 214, 162, 0.04) 28%,
+    rgba(244, 229, 185, 0.20) 50%,
+    rgba(232, 214, 162, 0.04) 72%,
+    transparent 100%
+  );
+  width: 65%;
+  animation: rupyo-card-sheen 7.5s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  will-change: transform, opacity;
+}
+
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }
@@ -274,8 +321,13 @@
 
 @media (prefers-reduced-motion: reduce) {
   .skeleton-shimmer,
-  .qr-scanline {
+  .qr-scanline,
+  .intro-card-float,
+  .intro-card-sheen {
     animation: none;
+  }
+  .intro-card-sheen {
+    opacity: 0;
   }
   *, *::before, *::after {
     transition-duration: 0.01ms !important;

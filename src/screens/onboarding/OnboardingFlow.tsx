@@ -1,21 +1,25 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
+  ArrowLeftRight,
   Bell,
   Camera,
   CheckCircle2,
+  CreditCard,
   Fingerprint,
   Lock,
   MessageSquareText,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
   TrendingUp,
 } from 'lucide-react';
-import { AnimatePresence, motion } from 'motion/react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { MpinFlowSheet } from '../../components/common/MpinFlowSheet';
 import { PinInput } from '../../components/common/PinInput';
 import { SkeletonBlock } from '../../components/common/SkeletonLoader';
+import { IntroHeroCard } from '../../components/onboarding/IntroHeroCard';
 import { useApp } from '../../context/AppContext';
 import { RUPYO_APP_ICON_URL } from '../../data/mockData';
 import {
@@ -27,21 +31,23 @@ import { authService } from '../../services/authService';
 import { bureauService } from '../../services/bureauService';
 import { OnboardingStep } from '../../types';
 
+const INTRO_AUTO_ADVANCE_MS = 4500;
+
 const HERO_SLIDES = [
   {
-    kicker: 'All-in-One Finance',
-    title: 'Manage your cards, bills and payments in one place.',
-    body: 'Track linked credit cards, pay utility bills, and send UPI payments with clarity.',
+    id: 'organise',
+    title: 'Your finances. Beautifully organised.',
+    body: 'Manage cards, bills and payments from one place.',
   },
   {
-    kicker: 'Smart Reminders',
-    title: 'Stay ahead of upcoming payments.',
-    body: 'See what is due next and check whether your linked bank balance covers it.',
+    id: 'control',
+    title: 'Every payment, under control.',
+    body: 'Track dues, manage bills and simplify everyday payments.',
   },
   {
-    kicker: 'Member Rewards',
-    title: 'Earn rewards on eligible transactions.',
-    body: 'Collect cashback on partner payments and redeem coins for brand vouchers.',
+    id: 'rewards',
+    title: 'More from every financial decision.',
+    body: 'Explore rewards, monitor your credit and build better habits.',
   },
 ];
 
@@ -61,7 +67,10 @@ export const OnboardingFlow: React.FC = () => {
   const authMode = state.authState.authMode;
   const [forgotMpinOpen, setForgotMpinOpen] = useState(false);
 
+  const prefersReducedMotion = useReducedMotion();
   const [slideIndex, setSlideIndex] = useState(0);
+  const [carouselPaused, setCarouselPaused] = useState(false);
+  const swipeStartXRef = useRef<number | null>(null);
   const [countryCode, setCountryCode] = useState('+91');
   const [mobile, setMobile] = useState('');
   const [otpStage, setOtpStage] = useState(false);
@@ -106,6 +115,15 @@ export const OnboardingFlow: React.FC = () => {
     const interval = setInterval(() => setResendTimer((t) => t - 1), 1000);
     return () => clearInterval(interval);
   }, [step, otpStage, resendTimer]);
+
+  // Auto-advance introductory carousel every 4.5s (pauses on interaction or reduced motion)
+  useEffect(() => {
+    if (step !== 'SCR-02' || carouselPaused || prefersReducedMotion) return;
+    const timer = window.setInterval(() => {
+      setSlideIndex((prev) => (prev + 1) % HERO_SLIDES.length);
+    }, INTRO_AUTO_ADVANCE_MS);
+    return () => window.clearInterval(timer);
+  }, [step, carouselPaused, prefersReducedMotion, slideIndex]);
 
   const isMobileValid = /^[6-9]\d{9}$/.test(mobile);
   const isEmailValid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
@@ -362,105 +380,195 @@ export const OnboardingFlow: React.FC = () => {
     );
   }
 
-  // SCR-02: Redesigned Introductory Screen
+  // SCR-02: Redesigned Introductory Screen (Luxury Editorial Dark Canvas)
   if (step === 'SCR-02') {
     const activeSlide = HERO_SLIDES[slideIndex];
+
+    const handleSwipeStart = (e: React.PointerEvent<HTMLDivElement>) => {
+      swipeStartXRef.current = e.clientX;
+      setCarouselPaused(true);
+    };
+
+    const handleSwipeEnd = (e: React.PointerEvent<HTMLDivElement>) => {
+      const startX = swipeStartXRef.current;
+      swipeStartXRef.current = null;
+      if (startX !== null) {
+        const deltaX = e.clientX - startX;
+        if (Math.abs(deltaX) > 40) {
+          if (deltaX < 0) {
+            setSlideIndex((prev) => (prev + 1) % HERO_SLIDES.length);
+          } else {
+            setSlideIndex((prev) => (prev - 1 + HERO_SLIDES.length) % HERO_SLIDES.length);
+          }
+        }
+      }
+      setCarouselPaused(false);
+    };
+
     return (
       <AnimatePresence mode="wait">
         <motion.div
           key="scr-02"
-          initial={{ opacity: 0, y: 16 }}
-          animate={{ opacity: 1, y: 0 }}
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
           exit={{ opacity: 0, y: -12 }}
-          transition={{ duration: 0.35, ease: transitionEase }}
-          className="min-h-full flex flex-col justify-between px-6 py-8 bg-[var(--rupyo-shell)]"
+          transition={{ duration: prefersReducedMotion ? 0.01 : 0.4, ease: transitionEase }}
+          className="relative min-h-full w-full flex flex-col justify-between overflow-hidden px-5 sm:px-6 pt-6 pb-7 bg-[#0B0B0D] text-[#F5F3EF]"
+          style={{
+            backgroundImage:
+              'radial-gradient(ellipse 90% 45% at 50% 0%, rgba(214, 194, 138, 0.09) 0%, rgba(11, 11, 13, 0) 68%), radial-gradient(ellipse 75% 40% at 50% 100%, rgba(214, 194, 138, 0.05) 0%, rgba(11, 11, 13, 0) 70%)',
+          }}
         >
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2.5">
-              <img
-                src={RUPYO_APP_ICON_URL}
-                alt="RUPYO"
-                className="w-10 h-10 rounded-[12px] object-cover bg-black"
-              />
-              <span className="text-base font-editorial tracking-[0.16em] text-[var(--rupyo-text)]">RUPYO</span>
-            </div>
-            <span className="rupyo-label">Private Finance</span>
-          </div>
-
-          <div className="my-auto py-6 space-y-6">
-            {/* Restrained editorial financial overview card */}
-            <motion.div
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.45, delay: 0.08, ease: transitionEase }}
-              className="rounded-2xl border border-[var(--rupyo-border)] bg-[var(--rupyo-surface)] p-5 space-y-4"
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <p className="text-[11px] uppercase tracking-[0.14em] text-[var(--rupyo-muted)]">Unified Overview</p>
-                  <p className="font-editorial text-[26px] leading-tight text-[var(--rupyo-text)] mt-1">
-                    One calm place for every due.
-                  </p>
-                </div>
-                <span className="w-9 h-9 rounded-xl border border-[var(--rupyo-accent)]/35 bg-[var(--rupyo-accent)]/10 flex items-center justify-center shrink-0">
-                  <ShieldCheck className="w-4 h-4 text-[var(--rupyo-accent)]" />
+          {/* 1. Prominent Brand Masthead */}
+          <motion.header
+            initial={prefersReducedMotion ? false : { opacity: 0, y: -6 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.5, ease: transitionEase }}
+            className="relative z-10 flex items-center justify-between gap-3"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-11 h-11 rounded-[13px] overflow-hidden border border-[#D6C28A]/40 bg-black shadow-[0_8px_22px_rgba(0,0,0,0.55),0_0_0_1px_rgba(214,194,138,0.12)_inset] shrink-0">
+                <img
+                  src={RUPYO_APP_ICON_URL}
+                  alt="RUPYO"
+                  className="w-full h-full object-cover"
+                />
+              </div>
+              <div className="flex flex-col leading-none min-w-0">
+                <span className="font-editorial text-[24px] tracking-[0.2em] champagne-gradient-text">
+                  RUPYO
+                </span>
+                <span className="mt-1 text-[9.5px] font-medium uppercase tracking-[0.26em] text-[#D6C28A]/75">
+                  Private Finance
                 </span>
               </div>
-              <div className="grid grid-cols-3 gap-3 pt-3 border-t border-[var(--rupyo-border)]">
-                <div>
-                  <p className="text-[11px] text-[var(--rupyo-muted)]">Credit Cards</p>
-                  <p className="text-xs font-semibold text-[var(--rupyo-text)] mt-0.5">Tracked</p>
+            </div>
+            <span
+              className="h-px w-8 bg-gradient-to-l from-[#D6C28A]/55 to-transparent shrink-0"
+              aria-hidden="true"
+            />
+          </motion.header>
+
+          {/* 2. Connected Center Stage: Floating Metallic Card + Swipeable Carousel + Unified Overview */}
+          <div className="relative z-10 my-auto py-5 sm:py-6 flex flex-col gap-5 sm:gap-6">
+            {/* Floating Metallic Card Visual */}
+            <motion.div
+              initial={prefersReducedMotion ? false : { opacity: 0, y: 12, scale: 0.97 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              transition={{ duration: 0.6, delay: 0.08, ease: transitionEase }}
+            >
+              <IntroHeroCard activeSlideIndex={slideIndex} />
+            </motion.div>
+
+            {/* 3-Slide Editorial Carousel with Swipe & Animated Progress Tracks */}
+            <div
+              onPointerDown={handleSwipeStart}
+              onPointerUp={handleSwipeEnd}
+              onPointerCancel={() => {
+                swipeStartXRef.current = null;
+                setCarouselPaused(false);
+              }}
+              onMouseEnter={() => setCarouselPaused(true)}
+              onMouseLeave={() => setCarouselPaused(false)}
+              className="space-y-4 touch-pan-y cursor-grab active:cursor-grabbing"
+              aria-roledescription="carousel"
+              aria-label="RUPYO introduction"
+            >
+              <div className="min-h-[112px] sm:min-h-[118px] flex flex-col justify-start">
+                <AnimatePresence mode="wait">
+                  <motion.div
+                    key={activeSlide.id}
+                    initial={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: 12 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: -10 }}
+                    transition={{ duration: prefersReducedMotion ? 0.01 : 0.34, ease: transitionEase }}
+                    className="space-y-2 text-center"
+                  >
+                    <h1 className="font-editorial text-[30px] sm:text-[32px] text-[#F5F3EF] leading-[1.12] tracking-[-0.01em] text-balance px-1">
+                      {activeSlide.title}
+                    </h1>
+                    <p className="text-[13.5px] sm:text-[14px] text-[#9E9A92] leading-relaxed max-w-[320px] mx-auto">
+                      {activeSlide.body}
+                    </p>
+                  </motion.div>
+                </AnimatePresence>
+              </div>
+
+              {/* Refined Animated Progress Indicators */}
+              <div className="flex items-center justify-center gap-2" role="tablist" aria-label="Intro slides">
+                {HERO_SLIDES.map((s, idx) => {
+                  const isActive = idx === slideIndex;
+                  const isPast = idx < slideIndex;
+                  return (
+                    <button
+                      key={s.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={isActive}
+                      aria-label={`Go to slide ${idx + 1}: ${s.title}`}
+                      onClick={() => setSlideIndex(idx)}
+                      className="py-2 flex items-center focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#D6C28A] rounded"
+                    >
+                      <span
+                        className={`relative block h-[2.5px] rounded-full overflow-hidden transition-[width] duration-300 ease-out ${
+                          isActive ? 'w-10 bg-white/15' : 'w-4 bg-white/15'
+                        }`}
+                      >
+                        {isActive && (
+                          <motion.span
+                            key={`progress-${slideIndex}-${carouselPaused ? 'paused' : 'run'}`}
+                            initial={{ scaleX: carouselPaused || prefersReducedMotion ? 1 : 0 }}
+                            animate={{ scaleX: 1 }}
+                            transition={{
+                              duration: carouselPaused || prefersReducedMotion ? 0 : INTRO_AUTO_ADVANCE_MS / 1000,
+                              ease: 'linear',
+                            }}
+                            className="absolute inset-0 origin-left rounded-full bg-gradient-to-r from-[#E6D6A6] to-[#C8B276]"
+                          />
+                        )}
+                        {!isActive && isPast && (
+                          <span className="absolute inset-0 rounded-full bg-[#D6C28A]/45" />
+                        )}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Redesigned Minimal Financial Overview Card */}
+            <motion.div
+              initial={prefersReducedMotion ? false : { opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.5, delay: 0.16, ease: transitionEase }}
+              className="rounded-2xl border border-white/[0.08] bg-[#141417]/88 px-3 py-3.5 backdrop-blur-sm"
+            >
+              <div className="grid grid-cols-3 divide-x divide-white/[0.07]">
+                <div className="flex flex-col items-center gap-1.5 px-2">
+                  <CreditCard className="w-[17px] h-[17px] text-[#D6C28A]" strokeWidth={1.6} />
+                  <span className="text-[12px] font-medium text-[#F5F3EF] tracking-[0.01em]">Cards</span>
                 </div>
-                <div>
-                  <p className="text-[11px] text-[var(--rupyo-muted)]">Bills &amp; EMIs</p>
-                  <p className="text-xs font-semibold text-[var(--rupyo-text)] mt-0.5">Categorised</p>
+                <div className="flex flex-col items-center gap-1.5 px-2">
+                  <ArrowLeftRight className="w-[17px] h-[17px] text-[#D6C28A]" strokeWidth={1.6} />
+                  <span className="text-[12px] font-medium text-[#F5F3EF] tracking-[0.01em]">Payments</span>
                 </div>
-                <div>
-                  <p className="text-[11px] text-[var(--rupyo-muted)]">Rewards</p>
-                  <p className="text-xs font-semibold text-[var(--rupyo-accent)] mt-0.5">Daily Perks</p>
+                <div className="flex flex-col items-center gap-1.5 px-2">
+                  <Sparkles className="w-[17px] h-[17px] text-[#D6C28A]" strokeWidth={1.6} />
+                  <span className="text-[12px] font-medium text-[#F5F3EF] tracking-[0.01em]">Rewards</span>
                 </div>
               </div>
             </motion.div>
-
-            <AnimatePresence mode="wait">
-              <motion.div
-                key={activeSlide.kicker}
-                initial={{ opacity: 0, y: 8 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -6 }}
-                transition={{ duration: 0.26, ease: transitionEase }}
-                className="space-y-2.5"
-              >
-                <p className="rupyo-label text-[var(--rupyo-accent)]">{activeSlide.kicker}</p>
-                <h1 className="font-editorial text-[30px] text-[var(--rupyo-text)] leading-[1.12] tracking-[-0.01em] text-balance">
-                  {activeSlide.title}
-                </h1>
-                <p className="text-sm text-[var(--rupyo-muted)] leading-relaxed">{activeSlide.body}</p>
-              </motion.div>
-            </AnimatePresence>
-
-            <div className="flex items-center gap-2 pt-0.5">
-              {HERO_SLIDES.map((s, idx) => (
-                <button
-                  key={s.kicker}
-                  type="button"
-                  aria-label={`View slide ${idx + 1}`}
-                  onClick={() => setSlideIndex(idx)}
-                  className="min-h-[36px] flex items-center"
-                >
-                  <span
-                    className={`h-1.5 rounded-full transition-all duration-300 ${
-                      idx === slideIndex ? 'w-7 bg-[var(--rupyo-accent)]' : 'w-2 bg-[var(--rupyo-border-strong)]'
-                    }`}
-                  />
-                </button>
-              ))}
-            </div>
           </div>
 
-          <div className="space-y-3">
+          {/* 3. Primary Actions & Understated Secondary Navigation */}
+          <motion.div
+            initial={prefersReducedMotion ? false : { opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.5, delay: 0.22, ease: transitionEase }}
+            className="relative z-10 space-y-2.5"
+          >
             <motion.button
-              whileTap={{ scale: 0.985 }}
+              whileTap={prefersReducedMotion ? undefined : { scale: 0.985 }}
               transition={{ duration: 0.14 }}
               type="button"
               onClick={() => {
@@ -475,13 +583,16 @@ export const OnboardingFlow: React.FC = () => {
                 setErrorMsg('');
                 setOnboardingStep('SCR-03');
               }}
-              className="w-full btn-primary flex items-center justify-center"
+              className="w-full min-h-[50px] rounded-[13px] font-semibold text-[14.5px] tracking-[0.01em] text-[#14120D] flex items-center justify-center transition-[filter,transform] duration-150 hover:brightness-105 active:brightness-95 shadow-[0_8px_24px_rgba(214,194,138,0.16),0_1px_0_rgba(255,250,235,0.4)_inset]"
+              style={{
+                background: 'linear-gradient(135deg, #E8D8A8 0%, #D6C28A 55%, #C3AB6B 100%)',
+              }}
             >
               Become a Member
             </motion.button>
 
             <motion.button
-              whileTap={{ scale: 0.985 }}
+              whileTap={prefersReducedMotion ? undefined : { scale: 0.985 }}
               transition={{ duration: 0.14 }}
               type="button"
               onClick={() => {
@@ -493,12 +604,12 @@ export const OnboardingFlow: React.FC = () => {
                 setErrorMsg('');
                 setOnboardingStep('SCR-03');
               }}
-              className="w-full btn-secondary flex items-center justify-center"
+              className="w-full min-h-[50px] rounded-[13px] font-medium text-[14.5px] tracking-[0.01em] text-[#F5F3EF] bg-white/[0.02] border border-white/[0.15] hover:bg-white/[0.06] hover:border-white/[0.24] flex items-center justify-center transition-colors duration-150"
             >
               Sign In
             </motion.button>
 
-            <div className="pt-2 flex items-center justify-center gap-4 text-xs">
+            <div className="pt-2 flex items-center justify-center gap-6 text-[12px]">
               <button
                 type="button"
                 disabled={loading}
@@ -514,11 +625,12 @@ export const OnboardingFlow: React.FC = () => {
                     setLoading(false);
                   }
                 }}
-                className="btn-tertiary min-h-[36px] hover:underline disabled:opacity-50"
+                className="min-h-[38px] px-1 inline-flex items-center gap-1.5 text-[#9A958C] hover:text-[#E5DEC9] transition-colors disabled:opacity-50"
               >
-                Demo Vault
+                <ShieldCheck className="w-3.5 h-3.5 text-[#D6C28A]/75" strokeWidth={1.65} />
+                <span>Demo Vault</span>
               </button>
-              <span className="text-[var(--rupyo-border-strong)]" aria-hidden="true">·</span>
+              <span className="h-3 w-px bg-white/[0.12]" aria-hidden="true" />
               <button
                 type="button"
                 onClick={() => {
@@ -530,12 +642,13 @@ export const OnboardingFlow: React.FC = () => {
                   setForceLowScore(true);
                   setOnboardingStep('SCR-03');
                 }}
-                className="btn-tertiary min-h-[36px] hover:underline"
+                className="min-h-[38px] px-1 inline-flex items-center gap-1.5 text-[#9A958C] hover:text-[#E5DEC9] transition-colors"
               >
-                Credit Builder
+                <TrendingUp className="w-3.5 h-3.5 text-[#D6C28A]/75" strokeWidth={1.65} />
+                <span>Credit Builder</span>
               </button>
             </div>
-          </div>
+          </motion.div>
         </motion.div>
       </AnimatePresence>
     );
