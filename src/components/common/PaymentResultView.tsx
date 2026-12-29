@@ -251,7 +251,7 @@ export const PaymentResultView: React.FC<PaymentResultViewProps> = ({
             transition={{ type: 'spring', stiffness: 280, damping: 24 }}
             className={`rounded-3xl neo-card p-6 text-center space-y-4 border ${
               isSuccess
-                ? 'border-[var(--rupyo-success)]/35'
+                ? 'border-[var(--rupyo-accent)]/40'
                 : isPending
                 ? 'border-[var(--rupyo-amber)]/35'
                 : 'border-[var(--rupyo-crimson)]/35'
@@ -260,18 +260,24 @@ export const PaymentResultView: React.FC<PaymentResultViewProps> = ({
             {/* Status Icon Stage */}
             <div className="flex justify-center">
               {isSuccess ? (
-                <div className="w-20 h-20 rounded-full bg-[var(--rupyo-success-bg)] border border-[var(--rupyo-success)]/35 flex items-center justify-center">
+                <div className="relative w-20 h-20 rounded-full bg-[var(--rupyo-accent-bg)] border border-[var(--rupyo-accent)]/45 flex items-center justify-center">
+                  <motion.div
+                    initial={{ scale: 0.85, opacity: 0.6 }}
+                    animate={{ scale: 1.25, opacity: 0 }}
+                    transition={{ duration: 0.7, ease: 'easeOut' }}
+                    className="absolute inset-0 rounded-full border border-[var(--rupyo-accent)]/50"
+                  />
                   <svg viewBox="0 0 64 64" className="w-12 h-12" aria-hidden="true">
                     <motion.path
                       d="M18 33 L28 43 L47 22"
                       fill="none"
-                      stroke="var(--rupyo-success)"
-                      strokeWidth="5"
+                      stroke="var(--rupyo-accent)"
+                      strokeWidth="4.5"
                       strokeLinecap="round"
                       strokeLinejoin="round"
                       initial={{ pathLength: 0 }}
                       animate={{ pathLength: 1 }}
-                      transition={{ duration: 0.42, ease: 'easeOut' }}
+                      transition={{ duration: 0.45, ease: [0.22, 1, 0.36, 1] }}
                     />
                   </svg>
                 </div>

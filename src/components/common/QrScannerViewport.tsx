@@ -427,7 +427,7 @@ export const QrScannerViewport: React.FC<QrScannerViewportProps> = ({
   };
 
   return (
-    <div className="relative rounded-3xl overflow-hidden border border-[#2C2C32] bg-[#0B0C0E] text-[#F5F5F7] shadow-xl">
+    <div className="relative rounded-[20px] overflow-hidden border border-[var(--rupyo-border)] bg-[#0F0F10] text-[#F5F3EF]">
       {/* Hidden offscreen canvas used strictly for jsQR frame decoding */}
       <canvas ref={canvasRef} className="hidden" aria-hidden="true" />
 
@@ -439,20 +439,20 @@ export const QrScannerViewport: React.FC<QrScannerViewportProps> = ({
         className="hidden"
       />
 
-      {/* Top Overlay Toolbar */}
-      <div className="px-4 pt-3.5 pb-2 flex items-center justify-between gap-2 bg-[#0F1013] border-b border-white/5">
+      {/* Compact Top Overlay Toolbar */}
+      <div className="px-4 py-2.5 flex items-center justify-between gap-2 bg-[#141416] border-b border-white/[0.06]">
         <div className="min-w-0">
-          <p className="text-xs font-semibold text-[#F5F5F7] truncate">
+          <p className="text-[13px] font-semibold text-[#F5F3EF] tracking-[-0.01em] truncate">
             {cameraActive
-              ? 'Scanning QR Code...'
+              ? 'Scanning UPI QR'
               : decodedResult
-              ? 'QR Code Decoded'
+              ? 'Unsupported QR Code'
               : 'QR Code Scanner'}
           </p>
-          <p className="text-[11px] text-[#A1A1AA] truncate">
+          <p className="text-[11px] text-[#929292] truncate">
             {cameraActive
-              ? 'Hold steady inside the frame'
-              : 'UPI, payment links & text QRs'}
+              ? 'Align the QR code inside the frame'
+              : 'Scan UPI QR codes to pay'}
           </p>
         </div>
 
@@ -462,31 +462,22 @@ export const QrScannerViewport: React.FC<QrScannerViewportProps> = ({
               type="button"
               aria-label="Toggle flashlight"
               onClick={() => void handleToggleFlash()}
-              className={`min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center border transition-colors ${
+              className={`min-w-[36px] min-h-[36px] rounded-xl flex items-center justify-center border transition-colors ${
                 flashOn
-                  ? 'bg-[#E5B85C]/20 border-[#E5B85C] text-[#E5B85C]'
-                  : 'bg-[#18181C] border-[#2C2C32] text-[#D4D4D8]'
+                  ? 'bg-[#D6C28A]/15 border-[#D6C28A] text-[#D6C28A]'
+                  : 'bg-[#1D1D20] border-[#2C2C2C] text-[#C9C5BD]'
               }`}
             >
               <Flashlight className="w-4 h-4" />
             </button>
           )}
 
-          <button
-            type="button"
-            aria-label="Upload QR from gallery"
-            onClick={() => fileInputRef.current?.click()}
-            className="min-w-[40px] min-h-[40px] rounded-xl bg-[#18181C] border border-[#2C2C32] text-[#D4D4D8] hover:text-[#F5F5F7] flex items-center justify-center"
-          >
-            <ImageIcon className="w-4 h-4" />
-          </button>
-
           {cameraActive && (
             <button
               type="button"
               aria-label="Close camera scanner"
               onClick={stopCamera}
-              className="min-w-[40px] min-h-[40px] rounded-xl bg-[#FF3B30]/20 border border-[#FF3B30]/45 text-[#FF3B30] flex items-center justify-center"
+              className="min-w-[36px] min-h-[36px] rounded-xl bg-[#1D1D20] border border-[#3A3A3A] text-[#F5F3EF] hover:border-[#D6C28A]/50 flex items-center justify-center transition-colors"
             >
               <X className="w-4 h-4" />
             </button>
@@ -494,76 +485,74 @@ export const QrScannerViewport: React.FC<QrScannerViewportProps> = ({
         </div>
       </div>
 
-      {/* Live Preview Stage — <video> is ALWAYS mounted with real layout dimensions so camera never collapses */}
-      <div className="relative w-full aspect-[4/3] max-h-[300px] bg-[#0B0C0E] overflow-hidden">
+      {/* Live Preview Stage — ~18% more compact than before; <video> stays mounted */}
+      <div className="relative w-full aspect-[16/10] max-h-[228px] bg-[#0B0B0C] overflow-hidden">
         <video
           ref={videoRef}
           autoPlay
           playsInline
           muted
-          className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-200 ${
+          className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-300 ${
             cameraActive ? 'opacity-100' : 'opacity-0 pointer-events-none'
           }`}
         />
 
-        {/* Active Scanning Frame & Smooth Scanline Overlay */}
+        {/* Active Scanning Frame & Restrained Champagne-Gold Scanline */}
         {cameraActive && (
-          <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-            <div className="relative w-[208px] h-[208px]">
-              {/* Corner Reticles */}
-              <span className="absolute top-0 left-0 w-7 h-7 border-t-[2.5px] border-l-[2.5px] border-[#D6C28A] rounded-tl-xl" />
-              <span className="absolute top-0 right-0 w-7 h-7 border-t-[2.5px] border-r-[2.5px] border-[#D6C28A] rounded-tr-xl" />
-              <span className="absolute bottom-0 left-0 w-7 h-7 border-b-[2.5px] border-l-[2.5px] border-[#D6C28A] rounded-bl-xl" />
-              <span className="absolute bottom-0 right-0 w-7 h-7 border-b-[2.5px] border-r-[2.5px] border-[#D6C28A] rounded-br-xl" />
-              {/* Compositor-only Scan Line */}
-              <div className="qr-scanline absolute left-2 right-2 top-1 h-[2px] rounded-full bg-gradient-to-r from-transparent via-[#D6C28A] to-transparent shadow-[0_0_10px_rgba(214,194,138,0.55)]" />
+          <div className="absolute inset-0 flex items-center justify-center pointer-events-none bg-black/15">
+            <div className="relative w-[168px] h-[168px]">
+              <span className="absolute top-0 left-0 w-6 h-6 border-t-2 border-l-2 border-[#D6C28A] rounded-tl-xl" />
+              <span className="absolute top-0 right-0 w-6 h-6 border-t-2 border-r-2 border-[#D6C28A] rounded-tr-xl" />
+              <span className="absolute bottom-0 left-0 w-6 h-6 border-b-2 border-l-2 border-[#D6C28A] rounded-bl-xl" />
+              <span className="absolute bottom-0 right-0 w-6 h-6 border-b-2 border-r-2 border-[#D6C28A] rounded-br-xl" />
+              <div className="qr-scanline absolute left-2.5 right-2.5 top-1 h-[1.5px] rounded-full bg-gradient-to-r from-transparent via-[#D6C28A] to-transparent" />
             </div>
           </div>
         )}
 
-        {/* Non-UPI Decoded Result Panel (URL or Plain Text) */}
+        {/* Non-UPI QR Rejection Panel */}
         {!cameraActive && decodedResult && (decodedResult.kind === 'url' || decodedResult.kind === 'text') && (
-          <div className="absolute inset-0 flex flex-col justify-between p-5 bg-[#121212]">
-            <div className="space-y-2.5">
-              <p className="text-[11px] font-medium uppercase tracking-[0.08em] text-[#D6C28A]">
-                {decodedResult.kind === 'url' ? 'Website Link Detected' : 'Text QR Code Detected'}
+          <div className="absolute inset-0 flex flex-col justify-between p-4 bg-[#121213]">
+            <div className="space-y-2">
+              <p className="text-[11px] font-medium text-[#D6C28A]">
+                {decodedResult.kind === 'url'
+                  ? 'Not a UPI payment QR (website link detected)'
+                  : 'Not a supported UPI payment QR code'}
               </p>
-              <div className="p-3.5 rounded-2xl bg-[#1A1A1A] border border-[#2C2C2C] max-h-[118px] overflow-y-auto">
-                <p className="text-xs font-mono-tabular text-[#F5F3EF] break-all leading-relaxed">
+              <div className="p-2.5 rounded-xl bg-[#1A1A1C] border border-[#2C2C2C] max-h-[82px] overflow-y-auto">
+                <p className="text-xs font-mono-tabular text-[#C9C5BD] break-all leading-relaxed">
                   {decodedResult.raw}
                 </p>
               </div>
               <p className="text-[11px] text-[#929292]">
-                {decodedResult.kind === 'url'
-                  ? 'Verify the destination before opening this external link.'
-                  : 'This QR does not contain a UPI payment address.'}
+                Only valid UPI payment QR codes can be used to initiate a transfer.
               </p>
             </div>
 
-            <div className="flex flex-wrap gap-2 pt-2">
+            <div className="flex items-center gap-2 pt-2">
               {decodedResult.kind === 'url' && (
                 <a
                   href={decodedResult.url}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="flex-1 min-h-[44px] px-3 rounded-xl btn-primary text-xs font-semibold flex items-center justify-center gap-1.5"
+                  className="min-h-[40px] px-3 rounded-xl bg-[#1D1D20] border border-[#323232] text-xs font-medium text-[#F5F3EF] flex items-center justify-center gap-1.5"
                 >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                  <span>Open Link</span>
+                  <ExternalLink className="w-3.5 h-3.5 text-[#D6C28A]" />
+                  <span>Open</span>
                 </a>
               )}
               <button
                 type="button"
                 onClick={() => void handleCopyDecoded()}
-                className="flex-1 min-h-[44px] px-3 rounded-xl bg-[#1A1A1A] border border-[#2C2C2C] text-xs font-semibold text-[#F5F3EF] flex items-center justify-center gap-1.5"
+                className="flex-1 min-h-[40px] px-3 rounded-xl bg-[#1D1D20] border border-[#323232] text-xs font-medium text-[#F5F3EF] flex items-center justify-center gap-1.5"
               >
-                {copied ? <Check className="w-3.5 h-3.5 text-[#39C982]" /> : <Copy className="w-3.5 h-3.5" />}
+                {copied ? <Check className="w-3.5 h-3.5 text-[#D6C28A]" /> : <Copy className="w-3.5 h-3.5" />}
                 <span>{copied ? 'Copied' : 'Copy'}</span>
               </button>
               <button
                 type="button"
                 onClick={handleScanAgain}
-                className="min-h-[44px] px-3.5 rounded-xl bg-[#1A1A1A] border border-[#2C2C2C] text-xs font-medium text-[#C9C5BD] flex items-center justify-center gap-1.5"
+                className="flex-1 min-h-[40px] px-3 rounded-xl btn-primary text-xs font-semibold flex items-center justify-center gap-1.5"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
                 <span>Scan Again</span>
@@ -572,30 +561,36 @@ export const QrScannerViewport: React.FC<QrScannerViewportProps> = ({
           </div>
         )}
 
-        {/* Idle State (Before Opening Camera) */}
+        {/* Refined Idle State */}
         {!cameraActive && !decodedResult && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center px-5 text-center space-y-5">
-            <div className="w-24 h-24 rounded-2xl border border-dashed border-[#D6C28A]/50 bg-[#D6C28A]/[0.04] flex items-center justify-center">
-              <QrCode className="w-10 h-10 text-[#D6C28A]" strokeWidth={1.5} />
+          <div className="absolute inset-0 flex flex-col items-center justify-center px-5 text-center space-y-4">
+            <div className="relative w-[76px] h-[76px] flex items-center justify-center">
+              <span className="absolute top-0 left-0 w-3.5 h-3.5 border-t-[1.5px] border-l-[1.5px] border-[#D6C28A]/75 rounded-tl-md" />
+              <span className="absolute top-0 right-0 w-3.5 h-3.5 border-t-[1.5px] border-r-[1.5px] border-[#D6C28A]/75 rounded-tr-md" />
+              <span className="absolute bottom-0 left-0 w-3.5 h-3.5 border-b-[1.5px] border-l-[1.5px] border-[#D6C28A]/75 rounded-bl-md" />
+              <span className="absolute bottom-0 right-0 w-3.5 h-3.5 border-b-[1.5px] border-r-[1.5px] border-[#D6C28A]/75 rounded-br-md" />
+              <div className="w-[60px] h-[60px] rounded-xl bg-[#161618] border border-white/[0.06] flex items-center justify-center">
+                <QrCode className="w-8 h-8 text-[#D6C28A]" strokeWidth={1.4} />
+              </div>
             </div>
 
-            <div className="flex flex-wrap items-center justify-center gap-2.5">
+            <div className="flex items-center justify-center gap-2.5 w-full max-w-[300px]">
               <button
                 type="button"
                 disabled={startingCamera || readingImage}
                 onClick={() => void startLiveCamera()}
-                className="min-h-[46px] px-4 rounded-xl btn-primary text-xs font-semibold flex items-center gap-2 disabled:opacity-50"
+                className="flex-1 min-h-[44px] px-3.5 rounded-xl btn-primary text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-50"
               >
-                <Camera className="w-4 h-4" />
-                <span>{startingCamera ? 'Starting Camera...' : 'Open Camera'}</span>
+                <Camera className="w-3.5 h-3.5" />
+                <span>{startingCamera ? 'Starting...' : 'Open Camera'}</span>
               </button>
               <button
                 type="button"
                 disabled={readingImage}
                 onClick={() => fileInputRef.current?.click()}
-                className="min-h-[46px] px-4 rounded-xl bg-[#1B1B1B] border border-[#323232] text-xs font-medium text-[#F5F3EF] flex items-center gap-2 disabled:opacity-50"
+                className="flex-1 min-h-[44px] px-3.5 rounded-xl bg-[#19191B] border border-[#323232] hover:border-[#D6C28A]/45 text-xs font-medium text-[#F5F3EF] flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors disabled:opacity-50"
               >
-                <ImageIcon className="w-4 h-4 text-[#D6C28A]" />
+                <ImageIcon className="w-3.5 h-3.5 text-[#D6C28A]" />
                 <span>{readingImage ? 'Reading...' : 'Upload QR'}</span>
               </button>
             </div>
@@ -603,27 +598,25 @@ export const QrScannerViewport: React.FC<QrScannerViewportProps> = ({
         )}
       </div>
 
-      {/* Bottom Status / Error Bar */}
-      <div className="px-4 py-3 bg-[#111111] border-t border-white/[0.06] flex items-center justify-between gap-3">
-        {cameraError ? (
-          <p className="text-xs text-[#E66B6B] leading-snug">{cameraError}</p>
-        ) : cameraActive ? (
-          <>
-            <p className="text-xs text-[#929292]">Looking for a QR code...</p>
-            <button
-              type="button"
-              onClick={stopCamera}
-              className="text-xs font-medium text-[#F5F3EF] hover:text-[#D6C28A] shrink-0"
-            >
-              Close Camera
-            </button>
-          </>
-        ) : (
-          <p className="text-xs text-[#929292]">
-            Point at any <span className="font-mono-tabular text-[#C9C5BD]">upi://pay</span>, web, or text QR code
-          </p>
-        )}
-      </div>
+      {/* Status / Error Footer (renders only when needed to keep height lean) */}
+      {(cameraError || cameraActive) && (
+        <div className="px-4 py-2.5 bg-[#141416] border-t border-white/[0.06] flex items-center justify-between gap-3">
+          {cameraError ? (
+            <p className="text-[11.5px] text-[#E66B6B] leading-snug">{cameraError}</p>
+          ) : (
+            <>
+              <p className="text-[11.5px] text-[#929292]">Scanning QR codes only...</p>
+              <button
+                type="button"
+                onClick={stopCamera}
+                className="text-xs font-medium text-[#D6C28A] hover:opacity-80 shrink-0"
+              >
+                Close
+              </button>
+            </>
+          )}
+        </div>
+      )}
     </div>
   );
 };

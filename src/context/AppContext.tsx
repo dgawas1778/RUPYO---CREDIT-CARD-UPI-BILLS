@@ -9,6 +9,7 @@ import {
   ConsentPreferences,
   LanguageMode,
   MainTab,
+  NotificationPreferences,
   OnboardingStep,
   SubRoute,
   ThemeMode,
@@ -51,8 +52,11 @@ interface AppContextValue {
   updateUserProfile: (patch: Partial<UserProfile>) => void;
   updateSecurityConfig: (patch: { mpin?: string; biometricEnabled?: boolean }) => Promise<void>;
   toggleConsent: (key: keyof ConsentPreferences, value?: boolean) => Promise<void>;
+  toggleNotificationPref: (key: keyof NotificationPreferences, value?: boolean) => Promise<void>;
   signOut: () => Promise<void>;
+  resetToIntroAfterDeletion: () => void;
   revokeSession: (sessionId: string) => Promise<void>;
+  revokeOtherSessions: () => Promise<void>;
   // Profile Avatar
   uploadAvatar: (dataUrl: string) => Promise<void>;
   removeAvatar: () => Promise<void>;
@@ -276,6 +280,47 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [state.consentPreferences]
   );
 
+  const toggleNotificationPref = useCallback(
+    async (key: keyof NotificationPreferences, value?: boolean) => {
+      const defaults: NotificationPreferences = {
+        billReminders: true,
+        paymentAlerts: true,
+        securityAlerts: true,
+        rewardsOffers: true,
+        scoreUpdates: true,
+      };
+      const current = state.notificationPreferences || defaults;
+      const nextPrefs: NotificationPreferences = {
+        ...current,
+        [key]: typeof value === 'boolean' ? value : !current[key],
+      };
+      setState((prev) => ({ ...prev, notificationPreferences: nextPrefs }));
+      if (getAuthToken()) {
+        const res = await apiFetch<{ state: AppState }>('/api/preferences', {
+          method: 'PATCH',
+          body: { notificationPreferences: nextPrefs },
+        });
+        setState(res.state);
+      }
+    },
+    [state.notificationPreferences]
+  );
+
+  const resetToIntroAfterDeletion = useCallback(() => {
+    setAuthToken(null);
+    setState((prev) => ({
+      ...INITIAL_PREAUTH_STATE,
+      themeMode: prev.themeMode,
+      language: prev.language,
+      authState: {
+        ...INITIAL_PREAUTH_STATE.authState,
+        onboardingStep: 'SCR-02',
+      },
+    }));
+    setActiveTabState('home');
+    setSubRoute({ view: 'root' });
+  }, []);
+
   const signOut = useCallback(async () => {
     try {
       if (getAuthToken()) {
@@ -309,6 +354,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     },
     [showToast]
   );
+
+  const revokeOtherSessions = useCallback(async () => {
+    const res = await apiFetch<{ revokedCount: number; state: AppState }>('/api/auth/sessions/revoke-others', {
+      method: 'POST',
+    });
+    setState(res.state);
+    showToast(
+      res.revokedCount > 0
+        ? `Signed out ${res.revokedCount} other session${res.revokedCount > 1 ? 's' : ''}`
+        : 'No other active sessions found',
+      'emerald'
+    );
+  }, [showToast]);
 
   const uploadAvatar = useCallback(
     async (dataUrl: string) => {
@@ -556,8 +614,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         updateUserProfile,
         updateSecurityConfig,
         toggleConsent,
+        toggleNotificationPref,
         signOut,
+        resetToIntroAfterDeletion,
         revokeSession,
+        revokeOtherSessions,
         uploadAvatar,
         removeAvatar,
         toggleCardSettingWithOtp,

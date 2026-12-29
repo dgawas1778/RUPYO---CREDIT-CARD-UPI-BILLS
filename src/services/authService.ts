@@ -124,6 +124,43 @@ export const authService = {
     });
   },
 
+  async updateFullName(fullName: string): Promise<{ ok: boolean; message: string; state: AppState }> {
+    return apiFetch<{ ok: boolean; message: string; state: AppState }>('/api/profile/name', {
+      method: 'PUT',
+      body: { fullName },
+    });
+  },
+
+  async revokeOtherSessions(): Promise<{ ok: boolean; revokedCount: number; state: AppState }> {
+    return apiFetch<{ ok: boolean; revokedCount: number; state: AppState }>('/api/auth/sessions/revoke-others', {
+      method: 'POST',
+    });
+  },
+
+  async exportMyData(): Promise<Record<string, unknown>> {
+    return apiFetch<Record<string, unknown>>('/api/account/export', {
+      method: 'GET',
+    });
+  },
+
+  async deleteAccount(params: {
+    mpin: string;
+    confirmation: string;
+  }): Promise<{
+    ok: boolean;
+    summary: {
+      personalDataRemoved: boolean;
+      sessionsRevoked: boolean;
+      mandatesCancelledCount: number;
+      retainedRecordsNote: string;
+    };
+  }> {
+    return apiFetch('/api/account', {
+      method: 'DELETE',
+      body: params,
+    });
+  },
+
   async sendEmailOtp(): Promise<
     OtpSendResult & { maskedEmail?: string; providerConfigured?: boolean; state?: AppState }
   > {

@@ -40,6 +40,14 @@ import {
   generateProfileSeed,
 } from './personalization.ts';
 import {
+  deriveBankLabelFromVpa,
+  fetchUserCreditScore,
+  getBankBalanceDisclosure,
+  maskUpiHandle,
+  resolveUpiRecipient,
+  verifyBankAccountOwnership,
+} from './integrations.ts';
+import {
   addDaysIso,
   calculateDueStatus,
   computeDuesReadiness,
@@ -183,16 +191,44 @@ function rateLimit(maxRequests: number, windowMs: number) {
   };
 }
 
+function parseDeviceLabel(uaRaw: string): string {
+  const ua = uaRaw || '';
+  const browser = /Edg\//i.test(ua)
+    ? 'Edge'
+    : /Chrome\//i.test(ua) && !/Chromium\//i.test(ua)
+    ? 'Chrome'
+    : /Firefox\//i.test(ua)
+    ? 'Firefox'
+    : /Safari\//i.test(ua) && !/Chrome\//i.test(ua)
+    ? 'Safari'
+    : 'Browser';
+  const os = /iPhone|iPad|iPod/i.test(ua)
+    ? 'iOS'
+    : /Android/i.test(ua)
+    ? 'Android'
+    : /Windows/i.test(ua)
+    ? 'Windows'
+    : /Macintosh|Mac OS X/i.test(ua)
+    ? 'macOS'
+    : /Linux/i.test(ua)
+    ? 'Linux'
+    : 'Web';
+  const form = /Mobile|Android|iPhone|iPod/i.test(ua) ? 'Mobile' : /iPad|Tablet/i.test(ua) ? 'Tablet' : 'Desktop';
+  return `${form} · ${browser} on ${os}`;
+}
+
 function createAuthSession(db: Database.Database, userId: string, req: Request): string {
   const token = generateSessionToken();
   const tokenHash = hashSessionToken(token);
   const sessionId = `sess-${crypto.randomUUID().slice(0, 8)}`;
-  const ua = req.get('user-agent') || 'RUPYO Web Client';
-  const deviceLabel = ua.includes('Mobile') ? 'Mobile Browser · RUPYO Web' : 'Desktop Browser · RUPYO Web';
+  const deviceLabel = parseDeviceLabel(req.get('user-agent') || '');
+  const city = (req.get('x-vercel-ip-city') || req.get('cf-ipcity') || '').trim();
+  const country = (req.get('x-vercel-ip-country') || req.get('cf-ipcountry') || '').trim();
+  const location = city ? `${decodeURIComponent(city)}${country ? `, ${country}` : ''}` : 'Location unavailable';
   db.prepare(
     `INSERT INTO auth_sessions (id, user_id, token_hash, device, location, last_active, expires_at, revoked)
-     VALUES (?, ?, ?, ?, 'Bengaluru, IN', 'Active now', ?, 0)`
-  ).run(sessionId, userId, tokenHash, deviceLabel, Date.now() + SESSION_TTL_MS);
+     VALUES (?, ?, ?, ?, ?, 'Active now', ?, 0)`
+  ).run(sessionId, userId, tokenHash, deviceLabel, location, Date.now() + SESSION_TTL_MS);
   return token;
 }
 
@@ -216,6 +252,14 @@ function requireAuth() {
 
     if (!session || session.revoked || Date.now() > session.expires_at) {
       res.status(401).json({ error: 'Session expired or revoked. Please sign in again.' });
+      return;
+    }
+
+    const activeUser = db
+      .prepare(`SELECT id, deleted_at FROM users WHERE id = ?`)
+      .get(session.user_id) as { id: string; deleted_at: number | null } | undefined;
+    if (!activeUser || activeUser.deleted_at) {
+      res.status(401).json({ error: 'Account is deactivated. Please sign in with an active account.' });
       return;
     }
 
@@ -384,7 +428,9 @@ export function createApiApp() {
     const mobile = String(req.body?.mobile || '').replace(/\D/g, '');
     const mpin = String(req.body?.mpin || '');
 
-    const user = db.prepare(`SELECT id FROM users WHERE mobile = ?`).get(mobile) as { id: string } | undefined;
+    const user = db.prepare(`SELECT id FROM users WHERE mobile = ? AND deleted_at IS NULL`).get(mobile) as
+      | { id: string }
+      | undefined;
     if (!user) {
       res.status(401).json({ error: 'Incorrect MPIN or unregistered mobile number.' });
       return;
@@ -784,7 +830,7 @@ export function createApiApp() {
     const mobile = String(req.body?.mobile || '').replace(/\D/g, '');
     const credentialId = String(req.body?.credentialId || '').trim();
     const user = db
-      .prepare(`SELECT id, webauthn_cred_id, biometric_enabled FROM users WHERE mobile = ?`)
+      .prepare(`SELECT id, webauthn_cred_id, biometric_enabled FROM users WHERE mobile = ? AND deleted_at IS NULL`)
       .get(mobile) as { id: string; webauthn_cred_id: string | null; biometric_enabled: number } | undefined;
 
     if (!user || !user.biometric_enabled || !user.webauthn_cred_id || user.webauthn_cred_id !== credentialId) {
@@ -810,6 +856,14 @@ export function createApiApp() {
     res.json({ state: buildClientState(db, req.userId!) });
   });
 
+  app.post('/api/auth/sessions/revoke-others', authMiddleware, (req: AuthedRequest, res) => {
+    const db = req.db || getDb();
+    const info = db
+      .prepare(`UPDATE auth_sessions SET revoked = 1 WHERE user_id = ? AND id != ? AND revoked = 0`)
+      .run(req.userId, req.sessionId);
+    res.json({ ok: true, revokedCount: info.changes, state: buildClientState(db, req.userId!) });
+  });
+
   // ============================================================================
   // STATE, PROFILE, PREFERENCES & AVATAR UPLOAD
   // ============================================================================
@@ -825,7 +879,7 @@ export function createApiApp() {
 
   app.patch('/api/preferences', authMiddleware, (req: AuthedRequest, res) => {
     const db = req.db || getDb();
-    const { themeMode, language, consentPreferences, biometricEnabled, mpin } = req.body || {};
+    const { themeMode, language, consentPreferences, notificationPreferences, biometricEnabled, mpin } = req.body || {};
     if (mpin !== undefined) {
       res.status(400).json({
         error: 'Direct MPIN updates are disabled. Use Change MPIN or Forgot MPIN with verification.',
@@ -839,7 +893,58 @@ export function createApiApp() {
       db.prepare(`UPDATE users SET preferred_language = ? WHERE id = ?`).run(language, req.userId);
     }
     if (consentPreferences && typeof consentPreferences === 'object') {
-      db.prepare(`UPDATE users SET consent_json = ? WHERE id = ?`).run(JSON.stringify(consentPreferences), req.userId);
+      const safeConsent = {
+        pushNotifications: Boolean(consentPreferences.pushNotifications),
+        smsParsing: Boolean(consentPreferences.smsParsing),
+        cameraAccess: Boolean(consentPreferences.cameraAccess),
+        bureauSoftInquiry: Boolean(consentPreferences.bureauSoftInquiry),
+      };
+      db.prepare(`UPDATE users SET consent_json = ? WHERE id = ?`).run(JSON.stringify(safeConsent), req.userId);
+    }
+    if (notificationPreferences && typeof notificationPreferences === 'object') {
+      const row = db
+        .prepare(`SELECT notification_prefs_json FROM users WHERE id = ?`)
+        .get(req.userId) as { notification_prefs_json: string | null } | undefined;
+      let existing: Record<string, boolean> = {
+        billReminders: true,
+        paymentAlerts: true,
+        securityAlerts: true,
+        rewardsOffers: true,
+        scoreUpdates: true,
+      };
+      try {
+        if (row?.notification_prefs_json) {
+          existing = { ...existing, ...JSON.parse(row.notification_prefs_json) };
+        }
+      } catch {
+        // Keep safe defaults
+      }
+      const nextPrefs = {
+        billReminders:
+          typeof notificationPreferences.billReminders === 'boolean'
+            ? notificationPreferences.billReminders
+            : existing.billReminders,
+        paymentAlerts:
+          typeof notificationPreferences.paymentAlerts === 'boolean'
+            ? notificationPreferences.paymentAlerts
+            : existing.paymentAlerts,
+        securityAlerts:
+          typeof notificationPreferences.securityAlerts === 'boolean'
+            ? notificationPreferences.securityAlerts
+            : existing.securityAlerts,
+        rewardsOffers:
+          typeof notificationPreferences.rewardsOffers === 'boolean'
+            ? notificationPreferences.rewardsOffers
+            : existing.rewardsOffers,
+        scoreUpdates:
+          typeof notificationPreferences.scoreUpdates === 'boolean'
+            ? notificationPreferences.scoreUpdates
+            : existing.scoreUpdates,
+      };
+      db.prepare(`UPDATE users SET notification_prefs_json = ? WHERE id = ?`).run(
+        JSON.stringify(nextPrefs),
+        req.userId
+      );
     }
     if (typeof biometricEnabled === 'boolean') {
       db.prepare(`UPDATE users SET biometric_enabled = ? WHERE id = ?`).run(biometricEnabled ? 1 : 0, req.userId);
@@ -868,6 +973,24 @@ export function createApiApp() {
     const db = req.db || getDb();
     db.prepare(`UPDATE users SET avatar_data = NULL WHERE id = ?`).run(req.userId);
     res.json({ state: buildClientState(db, req.userId!) });
+  });
+
+  app.put('/api/profile/name', authMiddleware, rateLimit(20, 60_000), (req: AuthedRequest, res) => {
+    const db = req.db || getDb();
+    const cleaned = String(req.body?.fullName || '')
+      .replace(/[\u0000-\u001F\u007F<>]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (cleaned.length < 2 || cleaned.length > 80) {
+      res.status(400).json({ error: 'Enter a valid full name between 2 and 80 characters.' });
+      return;
+    }
+    db.prepare(`UPDATE users SET full_name = ? WHERE id = ? AND deleted_at IS NULL`).run(cleaned, req.userId);
+    res.json({
+      ok: true,
+      message: 'Personal information updated.',
+      state: buildClientState(db, req.userId!),
+    });
   });
 
   // ============================================================================
@@ -1098,7 +1221,7 @@ export function createApiApp() {
 
     const bank = db
       .prepare(
-        `SELECT id, bank_name, nickname, masked_account, account_type, ledger_balance, pending_debits, applicable_holds
+        `SELECT id, bank_name, nickname, masked_account, account_type, ledger_balance, pending_debits, applicable_holds, verification_status
          FROM bank_accounts
          WHERE id = ? AND user_id = ?`
       )
@@ -1112,6 +1235,7 @@ export function createApiApp() {
           ledger_balance: number;
           pending_debits: number;
           applicable_holds: number;
+          verification_status?: 'verified' | 'simulated';
         }
       | undefined;
 
@@ -1146,7 +1270,7 @@ export function createApiApp() {
       pendingDebits: bank.pending_debits,
       applicableHolds: bank.applicable_holds,
       checkedAt: Date.now(),
-      demoDisclosure: 'Demo balance — not connected to a live bank.',
+      demoDisclosure: getBankBalanceDisclosure(bank.verification_status === 'verified' ? 'verified' : 'simulated'),
     });
   });
 
@@ -1247,26 +1371,95 @@ export function createApiApp() {
     res.json({ state: buildClientState(db, req.userId!) });
   });
 
-  app.post('/api/banks/link', authMiddleware, (req: AuthedRequest, res) => {
+  app.post('/api/banks/link', authMiddleware, rateLimit(20, 60_000), async (req: AuthedRequest, res) => {
     const db = req.db || getDb();
-    const bankName = String(req.body?.bankName || '').trim();
+    const bankName = String(req.body?.bankName || '')
+      .replace(/[\u0000-\u001F\u007F<>]/g, '')
+      .trim()
+      .slice(0, 60);
     const lastFour = String(req.body?.lastFour || '').replace(/\D/g, '').slice(0, 4);
     const vpa = String(req.body?.vpa || '').trim().toLowerCase();
-    const nickname = String(req.body?.nickname || 'Linked Savings').trim();
-    if (!bankName || lastFour.length !== 4 || !vpa.includes('@')) {
-      res.status(400).json({ error: 'Bank name, 4-digit suffix, and valid VPA are required.' });
+    const nickname = String(req.body?.nickname || 'Linked Savings')
+      .replace(/[\u0000-\u001F\u007F<>]/g, '')
+      .trim()
+      .slice(0, 40) || 'Linked Savings';
+    if (!bankName || lastFour.length !== 4 || !/^[a-z0-9._-]{3,40}@[a-z0-9.-]{3,20}$/.test(vpa)) {
+      res.status(400).json({ error: 'Bank name, 4-digit account suffix, and valid UPI VPA are required.' });
       return;
     }
-    const ifscPrefix = bankName.toUpperCase().slice(0, 4).padEnd(4, 'X');
+    const verification = await verifyBankAccountOwnership({
+      userId: req.userId!,
+      bankName,
+      lastFour,
+      vpa,
+    });
+    const ifscPrefix = bankName.replace(/[^A-Za-z]/g, '').toUpperCase().slice(0, 4).padEnd(4, 'X');
     const id = `${req.userId}-bank-${crypto.randomUUID().slice(0, 6)}`;
     db.prepare(
       `INSERT INTO bank_accounts (
         id, user_id, bank_name, nickname, masked_account, ifsc, vpa,
         ledger_balance, pending_debits, applicable_holds, is_primary,
-        upi_lite_enabled, upi_lite_balance, account_type
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 78450, 0, 0, 0, 0, 0, 'Savings')`
-    ).run(id, req.userId, bankName, nickname, `•••• ${lastFour}`, `${ifscPrefix}0000412`, vpa);
-    res.json({ state: buildClientState(db, req.userId!) });
+        upi_lite_enabled, upi_lite_balance, account_type, verification_status
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, 0, 0, 'Savings', ?)`
+    ).run(id, req.userId, bankName, nickname, `•••• ${lastFour}`, `${ifscPrefix}0000000`, vpa, verification.verificationStatus);
+    res.json({
+      ok: true,
+      verificationStatus: verification.verificationStatus,
+      verificationMode: verification.mode,
+      verificationRef: verification.verificationRef,
+      message: verification.message,
+      state: buildClientState(db, req.userId!),
+    });
+  });
+
+  app.delete('/api/banks/:bankId', authMiddleware, rateLimit(20, 60_000), (req: AuthedRequest, res) => {
+    const db = req.db || getDb();
+    const userId = req.userId!;
+    const bankId = req.params.bankId;
+
+    const bank = db
+      .prepare(`SELECT id, is_primary FROM bank_accounts WHERE id = ? AND user_id = ?`)
+      .get(bankId, userId) as { id: string; is_primary: number } | undefined;
+    if (!bank) {
+      res.status(404).json({ error: 'Bank account not found.' });
+      return;
+    }
+
+    const totalCount = db
+      .prepare(`SELECT COUNT(*) AS cnt FROM bank_accounts WHERE user_id = ?`)
+      .get(userId) as { cnt: number };
+    if (totalCount.cnt <= 1) {
+      res.status(400).json({ error: 'At least one bank account must remain linked to your account.' });
+      return;
+    }
+
+    const activeMandates = db
+      .prepare(`SELECT COUNT(*) AS cnt FROM autopay_mandates WHERE user_id = ? AND bank_account_id = ? AND status = 'Active'`)
+      .get(userId, bankId) as { cnt: number };
+    if (activeMandates.cnt > 0) {
+      res.status(409).json({
+        error: 'Pause or cancel active autopay mandates linked to this bank account before removing it.',
+      });
+      return;
+    }
+
+    db.transaction(() => {
+      db.prepare(`DELETE FROM bank_accounts WHERE id = ? AND user_id = ?`).run(bankId, userId);
+      if (bank.is_primary) {
+        const nextBank = db
+          .prepare(`SELECT id FROM bank_accounts WHERE user_id = ? ORDER BY bank_name ASC LIMIT 1`)
+          .get(userId) as { id: string } | undefined;
+        if (nextBank) {
+          db.prepare(`UPDATE bank_accounts SET is_primary = 1 WHERE id = ? AND user_id = ?`).run(nextBank.id, userId);
+        }
+      }
+    })();
+
+    res.json({
+      ok: true,
+      message: 'Bank account removed.',
+      state: buildClientState(db, userId),
+    });
   });
 
   // ============================================================================
@@ -1338,14 +1531,79 @@ export function createApiApp() {
   // ============================================================================
   // ATOMIC UPI & BBPS PAYMENTS + PENDING RECONCILIATION
   // ============================================================================
+  app.post('/api/payments/resolve-recipient', authMiddleware, rateLimit(30, 60_000), async (req: AuthedRequest, res) => {
+    const db = req.db || getDb();
+    const userId = req.userId!;
+    const query = String(req.body?.query || '')
+      .replace(/[\u0000-\u001F\u007F<>]/g, '')
+      .trim()
+      .slice(0, 80);
+    if (!query) {
+      res.status(400).json({ error: 'Enter a UPI ID or 10-digit mobile number.' });
+      return;
+    }
+
+    const result = await resolveUpiRecipient({
+      userId,
+      query,
+      findPartnerMerchant: (vpa) =>
+        db
+          .prepare(
+            `SELECT id, merchant_name, exact_vpa
+             FROM cashback_merchants
+             WHERE active = 1 AND LOWER(exact_vpa) = ?
+             LIMIT 1`
+          )
+          .get(vpa) as { id: string; merchant_name: string; exact_vpa: string } | undefined,
+      findUserRecentPayeeByVpa: (vpa) =>
+        db
+          .prepare(
+            `SELECT recipient_name, recipient_vpa, merchant_id, bank_label, is_partner
+             FROM recent_payees
+             WHERE user_id = ? AND LOWER(recipient_vpa) = ?
+             LIMIT 1`
+          )
+          .get(userId, vpa) as
+          | { recipient_name: string; recipient_vpa: string; merchant_id: string | null; bank_label: string | null; is_partner: number }
+          | undefined,
+      findUserRecentPayeeByMobileSuffix: (lastFour) =>
+        db
+          .prepare(
+            `SELECT recipient_name, recipient_vpa, merchant_id, bank_label, is_partner
+             FROM recent_payees
+             WHERE user_id = ? AND recipient_vpa LIKE ?
+             ORDER BY last_paid_at DESC
+             LIMIT 1`
+          )
+          .get(userId, `%${lastFour}@%`) as
+          | { recipient_name: string; recipient_vpa: string; merchant_id: string | null; bank_label: string | null; is_partner: number }
+          | undefined,
+    });
+
+    res.json(result);
+  });
+
+  app.delete('/api/payees/recent/:id', authMiddleware, rateLimit(30, 60_000), (req: AuthedRequest, res) => {
+    const db = req.db || getDb();
+    const userId = req.userId!;
+    const info = db.prepare(`DELETE FROM recent_payees WHERE id = ? AND user_id = ?`).run(req.params.id, userId);
+    if (info.changes === 0) {
+      res.status(404).json({ error: 'Recent payee not found.' });
+      return;
+    }
+    res.json({ ok: true, state: buildClientState(db, userId) });
+  });
+
   app.post('/api/payments/upi', authMiddleware, (req: AuthedRequest, res) => {
     const db = req.db || getDb();
     const userId = req.userId!;
     const idempotencyKey = String(req.get('idempotency-key') || req.body?.idempotencyKey || '').trim();
-    const recipientName = String(req.body?.recipientName || '').trim();
+    const recipientName = String(req.body?.recipientName || '').replace(/[\u0000-\u001F\u007F<>]/g, '').trim().slice(0, 80);
     const recipientVpa = String(req.body?.recipientVpa || '').trim().toLowerCase();
     const merchantId = req.body?.merchantId ? String(req.body.merchantId) : undefined;
     const sourceBankId = String(req.body?.sourceBankId || '');
+    const note = String(req.body?.note || '').replace(/[\u0000-\u001F\u007F<>]/g, '').trim().slice(0, 80);
+    const txnSubtitle = note ? `UPI Transfer · ${recipientVpa} · ${note}` : `UPI Transfer · ${recipientVpa}`;
     const rawAmount = req.body?.amount;
     const amountCheck = validateUpiAmountInput(rawAmount);
     if (!recipientName || !recipientVpa.includes('@')) {
@@ -1535,7 +1793,7 @@ export function createApiApp() {
           txnId,
           userId,
           recipientName,
-          `UPI Transfer · ${recipientVpa}`,
+          txnSubtitle,
           amount,
           tsLabel,
           now,
@@ -1545,6 +1803,32 @@ export function createApiApp() {
           reason,
           simulated.settleAfter,
           idempotencyKey || null
+        );
+        const isPartnerPending = Boolean(
+          merchantId ||
+            db
+              .prepare(`SELECT 1 FROM cashback_merchants WHERE active = 1 AND LOWER(exact_vpa) = ?`)
+              .get(recipientVpa)
+        );
+        db.prepare(
+          `INSERT INTO recent_payees (
+            id, user_id, recipient_name, recipient_vpa, masked_handle,
+            merchant_id, bank_label, is_partner, pay_count, last_paid_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+          ON CONFLICT(user_id, recipient_vpa) DO UPDATE SET
+            recipient_name = excluded.recipient_name,
+            pay_count = pay_count + 1,
+            last_paid_at = excluded.last_paid_at`
+        ).run(
+          `payee-${crypto.createHash('sha256').update(`${userId}:${recipientVpa}`).digest('hex').slice(0, 12)}`,
+          userId,
+          recipientName,
+          recipientVpa,
+          maskUpiHandle(recipientVpa),
+          merchantId || null,
+          deriveBankLabelFromVpa(recipientVpa),
+          isPartnerPending ? 1 : 0,
+          now
         );
         const payload = {
           transactionId: txnId,
@@ -1588,7 +1872,7 @@ export function createApiApp() {
         txnId,
         userId,
         recipientName,
-        `UPI Transfer · ${recipientVpa}`,
+        txnSubtitle,
         amount,
         tsLabel,
         now,
@@ -1598,6 +1882,35 @@ export function createApiApp() {
         cashbackAmt,
         simulated.reason,
         idempotencyKey || null
+      );
+      const isPartnerSuccess = Boolean(
+        merchantId ||
+          cbEval.merchantId ||
+          db
+            .prepare(`SELECT 1 FROM cashback_merchants WHERE active = 1 AND LOWER(exact_vpa) = ?`)
+            .get(recipientVpa)
+      );
+      db.prepare(
+        `INSERT INTO recent_payees (
+          id, user_id, recipient_name, recipient_vpa, masked_handle,
+          merchant_id, bank_label, is_partner, pay_count, last_paid_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+        ON CONFLICT(user_id, recipient_vpa) DO UPDATE SET
+          recipient_name = excluded.recipient_name,
+          merchant_id = COALESCE(excluded.merchant_id, merchant_id),
+          is_partner = MAX(is_partner, excluded.is_partner),
+          pay_count = pay_count + 1,
+          last_paid_at = excluded.last_paid_at`
+      ).run(
+        `payee-${crypto.createHash('sha256').update(`${userId}:${recipientVpa}`).digest('hex').slice(0, 12)}`,
+        userId,
+        recipientName,
+        recipientVpa,
+        maskUpiHandle(recipientVpa),
+        merchantId || cbEval.merchantId || null,
+        deriveBankLabelFromVpa(recipientVpa),
+        isPartnerSuccess ? 1 : 0,
+        now
       );
 
       if (cashbackAmt > 0 && cbEval.campaignId) {
@@ -2431,6 +2744,36 @@ export function createApiApp() {
     });
   });
 
+  app.post('/api/credit-score/refresh', authMiddleware, rateLimit(15, 60_000), async (req: AuthedRequest, res) => {
+    const db = req.db || getDb();
+    const userId = req.userId!;
+    const user = db.prepare(`SELECT cibil_score FROM users WHERE id = ? AND deleted_at IS NULL`).get(userId) as
+      | { cibil_score: number }
+      | undefined;
+    if (!user) {
+      res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
+
+    const result = await fetchUserCreditScore({ userId, storedScore: user.cibil_score });
+    if (result.source === 'live' && result.score !== user.cibil_score) {
+      db.prepare(`UPDATE users SET cibil_score = ?, kyc_verified = ? WHERE id = ?`).run(
+        result.score,
+        result.score >= 750 ? 1 : 0,
+        userId
+      );
+    }
+
+    res.json({
+      ok: true,
+      score: result.score,
+      source: result.source,
+      refreshedAt: result.refreshedAt,
+      message: result.message,
+      state: buildClientState(db, userId),
+    });
+  });
+
   app.post('/api/credit-builder/toggle-goal', authMiddleware, (req: AuthedRequest, res) => {
     const db = req.db || getDb();
     const userId = req.userId!;
@@ -2937,6 +3280,205 @@ export function createApiApp() {
     });
     const newToken = createAuthSession(db, userId, req);
     res.json({ token: newToken, state: buildClientState(db, userId) });
+  });
+
+  // ============================================================================
+  // ACCOUNT DATA EXPORT & RETENTION-SAFE ACCOUNT DELETION
+  // ============================================================================
+  app.get('/api/account/export', authMiddleware, rateLimit(10, 60_000), (req: AuthedRequest, res) => {
+    const db = req.db || getDb();
+    const userId = req.userId!;
+    const state = buildClientState(db, userId);
+    if (!state) {
+      res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
+
+    const supportTickets = db
+      .prepare(
+        `SELECT id, category, status, transaction_refs_json, escalation_note, created_at, updated_at
+         FROM support_tickets
+         WHERE user_id = ?
+         ORDER BY created_at DESC`
+      )
+      .all(userId) as Array<any>;
+
+    const maskedMobile =
+      state.userProfile.mobile.length >= 4
+        ? `••••••${state.userProfile.mobile.slice(-4)}`
+        : '••••';
+
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      disclosure:
+        'Safe member data archive. Full PAN, full card numbers, CVVs, MPIN hashes, OTPs, and session tokens are never included.',
+      account: {
+        id: state.userProfile.id,
+        fullName: state.userProfile.fullName,
+        email: state.userProfile.email,
+        emailVerificationStatus: state.userProfile.emailVerificationStatus,
+        maskedMobile,
+        maskedPan: state.userProfile.pan,
+        kycVerified: state.userProfile.kycVerified,
+        memberSince: state.userProfile.memberSince,
+        cibilScoreSimulated: state.userProfile.cibilScore,
+        preferredLanguage: state.language,
+        themeMode: state.themeMode,
+      },
+      consentPreferences: state.consentPreferences,
+      notificationPreferences: state.notificationPreferences,
+      linkedCards: state.linkedCards.map((c) => ({
+        bankName: c.bankName,
+        cardName: c.cardName,
+        network: c.network,
+        lastFour: c.lastFour,
+        creditLimit: c.creditLimit,
+        currentDue: c.currentDue,
+        dueDate: c.dueDate,
+        autopayEnabled: c.autopayEnabled,
+        cardFrozen: c.cardFrozen,
+      })),
+      bankAccounts: state.bankAccounts.map((b) => ({
+        bankName: b.bankName,
+        nickname: b.nickname,
+        maskedAccount: b.maskedAccount,
+        ifsc: b.ifsc,
+        vpa: b.vpa,
+        accountType: b.accountType,
+        isPrimary: b.isPrimary,
+        verificationStatus: b.verificationStatus,
+      })),
+      utilityBills: state.utilityBills,
+      transactions: state.transactions,
+      autopayMandates: state.autopayMandates,
+      loanApplications: state.loanApplications,
+      supportTickets: supportTickets.map((t) => ({
+        id: t.id,
+        category: t.category,
+        status: t.status,
+        createdAt: t.created_at,
+        updatedAt: t.updated_at,
+      })),
+    };
+
+    res.setHeader('Content-Type', 'application/json');
+    res.setHeader('Content-Disposition', 'attachment; filename="rupyo-my-data.json"');
+    res.json(payload);
+  });
+
+  app.delete('/api/account', authMiddleware, rateLimit(10, 60_000), async (req: AuthedRequest, res) => {
+    const db = req.db || getDb();
+    const userId = req.userId!;
+    const mpin = String(req.body?.mpin || '');
+    const confirmation = String(req.body?.confirmation || '').trim();
+
+    if (confirmation !== 'DELETE') {
+      res.status(400).json({ error: 'Type DELETE in uppercase to confirm account deletion.' });
+      return;
+    }
+
+    const user = db
+      .prepare(`SELECT id, mobile, deleted_at FROM users WHERE id = ?`)
+      .get(userId) as { id: string; mobile: string; deleted_at: number | null } | undefined;
+
+    if (!user || user.deleted_at) {
+      res.status(404).json({ error: 'Account not found or already deleted.' });
+      return;
+    }
+
+    if (isDemoModeEnabled() && user.mobile === '9820451930') {
+      res.status(403).json({
+        error: 'The shared Demo Vault account cannot be deleted. Test deletion with a newly registered account.',
+      });
+      return;
+    }
+
+    const mpinCheck = verifyUserMpinWithLockout(db, userId, mpin, { allowDemoVaultPin: false });
+    if (!mpinCheck.ok) {
+      res.status(mpinCheck.statusCode).json({ error: mpinCheck.error || 'Incorrect 4-digit MPIN.' });
+      return;
+    }
+
+    const now = Date.now();
+    const anonTag = crypto.randomBytes(6).toString('hex');
+    const realMobile = user.mobile;
+
+    const result = db.transaction(() => {
+      // 1. Revoke all active sessions & clear session tokens
+      db.prepare(
+        `UPDATE auth_sessions SET revoked = 1, token_hash = ? || '-' || id WHERE user_id = ?`
+      ).run(`revoked-${anonTag}`, userId);
+
+      // 2. Invalidate any outstanding payment authorisation grants and MPIN tickets
+      db.prepare(`UPDATE payment_auth_grants SET used = 1 WHERE user_id = ?`).run(userId);
+      db.prepare(`UPDATE mpin_change_tickets SET used = 1 WHERE user_id = ?`).run(userId);
+
+      // 3. Delete any pending OTP sessions for this mobile number
+      db.prepare(`DELETE FROM otp_sessions WHERE mobile = ?`).run(realMobile);
+
+      // 4. Cancel active or paused autopay mandates cleanly
+      const mandateRes = db
+        .prepare(
+          `UPDATE autopay_mandates
+           SET status = 'Cancelled', consumer_number = '', updated_at = ?
+           WHERE user_id = ? AND status != 'Cancelled'`
+        )
+        .run(now, userId);
+
+      // 5. Anonymise personal fields in retained records while keeping ledger/audit rows intact
+      db.prepare(
+        `UPDATE users
+         SET mobile = ?,
+             full_name = 'Deleted Member',
+             email = ?,
+             pan_encrypted = 'ANONYMISED',
+             pan_masked = '••••••',
+             avatar_data = NULL,
+             mpin_hash = ?,
+             biometric_enabled = 0,
+             webauthn_cred_id = NULL,
+             email_verified = 0,
+             email_verification_pending = 0,
+             consent_json = '{}',
+             notification_prefs_json = '{}',
+             deleted_at = ?
+         WHERE id = ?`
+      ).run(
+        `deleted_${anonTag}`,
+        `deleted+${anonTag}@anonymised.invalid`,
+        `DELETED:${crypto.randomBytes(16).toString('hex')}`,
+        now,
+        userId
+      );
+
+      db.prepare(`UPDATE credit_cards SET holder_name = 'Deleted Member', full_number_encrypted = 'ANONYMISED', cvv_encrypted = 'ANONYMISED' WHERE user_id = ?`).run(userId);
+      db.prepare(`UPDATE utility_bills SET customer_name = 'Deleted Member' WHERE user_id = ?`).run(userId);
+      db.prepare(`UPDATE loan_applications SET applicant_name = 'Deleted Member' WHERE user_id = ?`).run(userId);
+      db.prepare(`DELETE FROM notifications WHERE user_id = ?`).run(userId);
+      db.prepare(`DELETE FROM recent_payees WHERE user_id = ?`).run(userId);
+
+      // Redact user free-text message bodies while keeping support ticket metadata for grievance audit trail
+      db.prepare(
+        `UPDATE support_messages
+         SET body = '[Redacted upon account deletion]'
+         WHERE sender = 'user' AND ticket_id IN (SELECT id FROM support_tickets WHERE user_id = ?)`
+      ).run(userId);
+
+      return { mandatesCancelledCount: mandateRes.changes };
+    })();
+
+    await flushServerlessDbSnapshot();
+
+    res.json({
+      ok: true,
+      summary: {
+        personalDataRemoved: true,
+        sessionsRevoked: true,
+        mandatesCancelledCount: result.mandatesCancelledCount,
+        retainedRecordsNote:
+          'Personal details, sessions, and active mandates have been removed or cancelled. Anonymised transaction, payment, loan, and grievance records are retained where required for legal and audit purposes.',
+      },
+    });
   });
 
   // ============================================================================

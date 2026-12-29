@@ -254,6 +254,9 @@ export const CardsScreen: React.FC = () => {
       setSelectedCardId(subRoute.cardId);
     } else {
       initializedRouteRef.current = routeKey;
+      if (subRoute.view === 'root' && subRoute.initialTab && routeChanged) {
+        setVaultTab(subRoute.initialTab);
+      }
     }
   }, [subRoute, state.linkedCards, state.utilityBills]);
 

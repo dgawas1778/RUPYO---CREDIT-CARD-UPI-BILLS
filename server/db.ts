@@ -338,6 +338,20 @@ function initializeSchema(db: Database.Database): void {
       redacted_types_json TEXT NOT NULL DEFAULT '[]',
       created_at INTEGER NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS recent_payees (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      recipient_name TEXT NOT NULL,
+      recipient_vpa TEXT NOT NULL,
+      masked_handle TEXT NOT NULL,
+      merchant_id TEXT,
+      bank_label TEXT,
+      is_partner INTEGER NOT NULL DEFAULT 0,
+      pay_count INTEGER NOT NULL DEFAULT 1,
+      last_paid_at INTEGER NOT NULL,
+      UNIQUE(user_id, recipient_vpa)
+    );
   `);
 
   // Safe idempotent column migration for existing SQLite databases
@@ -514,6 +528,100 @@ function initializeSchema(db: Database.Database): void {
       db.pragma('user_version = 2');
     });
     migrateV2();
+  }
+
+  if (currentVersion < 3) {
+    const migrateV3 = db.transaction(() => {
+      const userCols = db.prepare(`PRAGMA table_info(users)`).all() as Array<{ name: string }>;
+      if (!userCols.some((c) => c.name === 'notification_prefs_json')) {
+        db.exec(`ALTER TABLE users ADD COLUMN notification_prefs_json TEXT`);
+      }
+      if (!userCols.some((c) => c.name === 'deleted_at')) {
+        db.exec(`ALTER TABLE users ADD COLUMN deleted_at INTEGER`);
+      }
+
+      const bankCols = db.prepare(`PRAGMA table_info(bank_accounts)`).all() as Array<{ name: string }>;
+      if (!bankCols.some((c) => c.name === 'verification_status')) {
+        db.exec(`ALTER TABLE bank_accounts ADD COLUMN verification_status TEXT NOT NULL DEFAULT 'simulated'`);
+      }
+
+      db.pragma('user_version = 3');
+    });
+    migrateV3();
+  }
+
+  if (currentVersion < 4) {
+    const migrateV4 = db.transaction(() => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS recent_payees (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          recipient_name TEXT NOT NULL,
+          recipient_vpa TEXT NOT NULL,
+          masked_handle TEXT NOT NULL,
+          merchant_id TEXT,
+          bank_label TEXT,
+          is_partner INTEGER NOT NULL DEFAULT 0,
+          pay_count INTEGER NOT NULL DEFAULT 1,
+          last_paid_at INTEGER NOT NULL,
+          UNIQUE(user_id, recipient_vpa)
+        );
+      `);
+
+      // Backfill recent payees strictly per user from their own prior UPI debit transactions
+      // that carry a verified VPA handle in the subtitle. Never seed identical payees across users.
+      const priorUpiTxns = db
+        .prepare(
+          `SELECT user_id, title, subtitle, created_at
+           FROM transactions
+           WHERE kind = 'UPI' AND direction = 'debit' AND status IN ('Success', 'Pending')
+           ORDER BY created_at DESC`
+        )
+        .all() as Array<{ user_id: string; title: string; subtitle: string; created_at: number }>;
+
+      const merchantRows = db
+        .prepare(`SELECT id, exact_vpa FROM cashback_merchants WHERE exact_vpa IS NOT NULL`)
+        .all() as Array<{ id: string; exact_vpa: string }>;
+      const merchantByVpa = new Map(merchantRows.map((m) => [m.exact_vpa.toLowerCase(), m.id]));
+
+      const upsertPayee = db.prepare(`
+        INSERT INTO recent_payees (
+          id, user_id, recipient_name, recipient_vpa, masked_handle,
+          merchant_id, bank_label, is_partner, pay_count, last_paid_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+        ON CONFLICT(user_id, recipient_vpa) DO UPDATE SET
+          pay_count = pay_count + 1,
+          last_paid_at = MAX(last_paid_at, excluded.last_paid_at)
+      `);
+
+      for (const tx of priorUpiTxns) {
+        const match = tx.subtitle.match(/([a-z0-9._-]{2,40}@[a-z0-9.-]{2,20})/i);
+        if (!match) continue;
+        const vpa = match[1].toLowerCase();
+        const [localPart, domain] = vpa.split('@');
+        const maskedHandle =
+          /^\d{10}$/.test(localPart)
+            ? `••••••${localPart.slice(-4)}@${domain}`
+            : localPart.length > 4
+            ? `${localPart.slice(0, 2)}••${localPart.slice(-2)}@${domain}`
+            : vpa;
+        const merchantId = merchantByVpa.get(vpa) || null;
+        upsertPayee.run(
+          `payee-${tx.user_id.slice(0, 8)}-${Buffer.from(vpa).toString('hex').slice(0, 10)}`,
+          tx.user_id,
+          tx.title,
+          vpa,
+          maskedHandle,
+          merchantId,
+          domain ? domain.replace(/^ok/, '').toUpperCase() : null,
+          merchantId ? 1 : 0,
+          tx.created_at
+        );
+      }
+
+      db.pragma('user_version = 4');
+    });
+    migrateV4();
   }
 }
 

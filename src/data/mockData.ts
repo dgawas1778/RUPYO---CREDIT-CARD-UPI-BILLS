@@ -33,6 +33,13 @@ export const INITIAL_PREAUTH_STATE: AppState = {
     cameraAccess: true,
     bureauSoftInquiry: true,
   },
+  notificationPreferences: {
+    billReminders: true,
+    paymentAlerts: true,
+    securityAlerts: true,
+    rewardsOffers: true,
+    scoreUpdates: true,
+  },
   creditBuilder: {
     targetScore: 760,
     goalsCompleted: [],

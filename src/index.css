@@ -245,22 +245,22 @@
 @keyframes rupyo-scanline {
   0% {
     transform: translateY(0);
-    opacity: 0.25;
+    opacity: 0.2;
   }
-  15% {
-    opacity: 0.95;
+  18% {
+    opacity: 0.9;
   }
-  85% {
-    opacity: 0.95;
+  82% {
+    opacity: 0.9;
   }
   100% {
-    transform: translateY(196px);
-    opacity: 0.25;
+    transform: translateY(156px);
+    opacity: 0.2;
   }
 }
 
 .qr-scanline {
-  animation: rupyo-scanline 2.2s ease-in-out infinite alternate;
+  animation: rupyo-scanline 2.4s cubic-bezier(0.37, 0, 0.63, 1) infinite alternate;
   will-change: transform;
 }
 

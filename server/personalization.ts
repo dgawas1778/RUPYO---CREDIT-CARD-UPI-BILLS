@@ -26,13 +26,13 @@ export function generateProfileSeed(userId: string, mobile: string): string {
 }
 
 /**
- * Deterministic illustrative credit score strictly within 751–900
+ * Deterministic illustrative credit score strictly within 750–900
  * for eligible demonstration profiles (different across users, stable per user).
  */
 export function deriveSeededEligibleScore(seed: string): number {
   const hash = crypto.createHash('sha256').update(`score:${seed}`).digest();
   const value = hash.readUInt32BE(0);
-  return 751 + (value % 150); // 751..900 inclusive
+  return 750 + (value % 151); // 750..900 inclusive
 }
 
 function pickUnique<T>(arr: T[], count: number, rand: () => number): T[] {

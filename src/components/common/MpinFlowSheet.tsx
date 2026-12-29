@@ -490,7 +490,7 @@ export const MpinFlowSheet: React.FC<MpinFlowSheetProps> = ({
                       setMobileInput(e.target.value.replace(/\D/g, '').slice(0, 10));
                       setError('');
                     }}
-                    placeholder="9820451930"
+                    placeholder="10-digit mobile number"
                     className="rupyo-input w-full text-base tabular-nums"
                   />
                 </div>

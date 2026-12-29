@@ -36,4 +36,29 @@ export const cardBankService = {
       body: { mpin },
     });
   },
+
+  async linkBankAccount(params: {
+    bankName: string;
+    lastFour: string;
+    vpa: string;
+    nickname?: string;
+  }): Promise<{
+    ok: boolean;
+    verificationStatus: 'verified' | 'simulated';
+    verificationMode?: 'live' | 'demo';
+    verificationRef?: string;
+    message: string;
+    state: AppState;
+  }> {
+    return apiFetch('/api/banks/link', {
+      method: 'POST',
+      body: params,
+    });
+  },
+
+  async removeBankAccount(bankId: string): Promise<{ ok: boolean; message: string; state: AppState }> {
+    return apiFetch(`/api/banks/${encodeURIComponent(bankId)}`, {
+      method: 'DELETE',
+    });
+  },
 };

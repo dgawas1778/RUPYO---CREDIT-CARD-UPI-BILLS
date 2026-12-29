@@ -38,7 +38,34 @@ export interface PaymentStatusCheckResult {
   state: AppState;
 }
 
+export interface ResolveRecipientResponse {
+  inputType: 'upi' | 'mobile';
+  resolved: boolean;
+  mode: 'live' | 'demo';
+  source?: 'provider' | 'partner_merchant' | 'recent_payee';
+  recipientName?: string;
+  recipientVpa?: string;
+  maskedHandle?: string;
+  merchantId?: string | null;
+  bankLabel?: string | null;
+  isPartner?: boolean;
+  message: string;
+}
+
 export const paymentService = {
+  async resolveRecipient(query: string): Promise<ResolveRecipientResponse> {
+    return apiFetch<ResolveRecipientResponse>('/api/payments/resolve-recipient', {
+      method: 'POST',
+      body: { query },
+    });
+  },
+
+  async removeRecentPayee(payeeId: string): Promise<{ ok: boolean; state: AppState }> {
+    return apiFetch<{ ok: boolean; state: AppState }>(`/api/payees/recent/${encodeURIComponent(payeeId)}`, {
+      method: 'DELETE',
+    });
+  },
+
   async fetchBill(category: BillCategory, billerName: string, consumerNumber: string): Promise<FetchedBill> {
     return apiFetch<FetchedBill>('/api/bills/fetch', {
       method: 'POST',
@@ -52,6 +79,7 @@ export const paymentService = {
     merchantId?: string;
     sourceBankId: string;
     amount: string | number;
+    note?: string;
     idempotencyKey: string;
     authGrantId?: string;
     authMethod?: 'mpin' | 'biometric' | 'debit_otp' | 'netbanking';

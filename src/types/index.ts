@@ -3,7 +3,7 @@ export type ThemeMode = 'dark' | 'light';
 export type LanguageMode = 'en' | 'hi';
 
 export type SubRoute =
-  | { view: 'root' }
+  | { view: 'root'; initialTab?: 'cards' | 'bills' | 'loans' }
   | { view: 'card-detail'; cardId: string }
   | { view: 'bill-pay'; preselectedCategory?: BillCategory; preselectedCardId?: string; preselectedBillId?: string }
   | { view: 'protect' }
@@ -12,8 +12,10 @@ export type SubRoute =
   | { view: 'support' }
   | { view: 'support-chat'; ticketId?: string }
   | { view: 'bank-accounts' }
+  | { view: 'notification-settings' }
   | { view: 'credit-builder' }
-  | { view: 'autopay' };
+  | { view: 'autopay' }
+  | { view: 'merchants' };
 
 export type OnboardingStep =
   | 'SCR-01' // Splash
@@ -49,6 +51,14 @@ export interface ConsentPreferences {
   smsParsing: boolean;
   cameraAccess: boolean;
   bureauSoftInquiry: boolean;
+}
+
+export interface NotificationPreferences {
+  billReminders: boolean;
+  paymentAlerts: boolean;
+  securityAlerts: boolean;
+  rewardsOffers: boolean;
+  scoreUpdates: boolean;
 }
 
 export interface UserProfile {
@@ -131,6 +141,20 @@ export interface BankAccount {
   upiLiteEnabled: boolean;
   upiLiteBalance: number;
   accountType: 'Savings' | 'RuPay Credit UPI';
+  verificationStatus?: 'verified' | 'simulated';
+  verificationMode?: 'live' | 'demo';
+}
+
+export interface RecentPayee {
+  id: string;
+  name: string;
+  vpa: string;
+  maskedHandle: string;
+  merchantId?: string;
+  bankLabel?: string;
+  isPartner: boolean;
+  payCount: number;
+  lastPaidAt: number;
 }
 
 export interface UtilityBillItem {
@@ -498,9 +522,16 @@ export interface AppState {
   mpinChangedAt?: number | null;
   supportEmailConfigured?: boolean;
   supportEmail?: string | null;
+  bankVerificationConfigured?: boolean;
+  bankVerificationMode?: 'live' | 'demo';
+  bureauIntegrationConfigured?: boolean;
+  creditScoreSource?: 'live' | 'demo';
+  upiLookupConfigured?: boolean;
+  recentPayees?: RecentPayee[];
   authState: AuthState;
   userProfile: UserProfile;
   consentPreferences: ConsentPreferences;
+  notificationPreferences?: NotificationPreferences;
   creditBuilder: CreditBuilderState;
   linkedCards: CreditCard[];
   bankAccounts: BankAccount[];

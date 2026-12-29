@@ -15,6 +15,12 @@ import {
   REWARD_PROBABILITY_TABLE,
 } from '../shared/financeCatalog.ts';
 import { isDemoModeEnabled } from './otpService.ts';
+import {
+  getBankVerificationProvider,
+  getCreditBureauProvider,
+  getUpiLookupProvider,
+  resolveUserCreditScore,
+} from './integrations.ts';
 
 export function buildClientState(db: Database.Database, userId: string) {
   const user = db.prepare(`SELECT * FROM users WHERE id = ?`).get(userId) as {
@@ -42,10 +48,12 @@ export function buildClientState(db: Database.Database, userId: string) {
     last_scratch_date?: string | null;
     mpin_changed_at?: number | null;
     consent_json: string;
+    notification_prefs_json?: string | null;
     credit_builder_json: string;
+    deleted_at?: number | null;
   };
 
-  if (!user) return null;
+  if (!user || user.deleted_at) return null;
 
   const sessions = db
     .prepare(
@@ -69,6 +77,7 @@ export function buildClientState(db: Database.Database, userId: string) {
     upi_lite_enabled: number;
     upi_lite_balance: number;
     account_type: 'Savings' | 'RuPay Credit UPI';
+    verification_status?: 'verified' | 'simulated';
   }>;
 
   const cardRows = db
@@ -208,7 +217,29 @@ export function buildClientState(db: Database.Database, userId: string) {
   const cashbackOptimiser = computeCashbackOptimiser(db, userId);
   const subscriptionWatchdog = computeSubscriptionWatchdog(db, userId);
 
-  const score = user.cibil_score;
+  const bankProvider = getBankVerificationProvider();
+  const bureauProvider = getCreditBureauProvider();
+  const upiLookupProvider = getUpiLookupProvider();
+  const score = resolveUserCreditScore(user.id, user.cibil_score);
+  const recentPayeeRows = db
+    .prepare(
+      `SELECT id, recipient_name, recipient_vpa, masked_handle, merchant_id, bank_label, is_partner, pay_count, last_paid_at
+       FROM recent_payees
+       WHERE user_id = ?
+       ORDER BY last_paid_at DESC
+       LIMIT 20`
+    )
+    .all(userId) as Array<{
+    id: string;
+    recipient_name: string;
+    recipient_vpa: string;
+    masked_handle: string;
+    merchant_id: string | null;
+    bank_label: string | null;
+    is_partner: number;
+    pay_count: number;
+    last_paid_at: number;
+  }>;
   const totalCardDue = cardRows.reduce((s, c) => s + c.current_due, 0);
   const totalCardLimit = cardRows.reduce((s, c) => s + c.credit_limit, 0);
   const aggUtil = totalCardLimit > 0 ? Math.max(1, Math.round((totalCardDue / totalCardLimit) * 100)) : 0;
@@ -253,6 +284,43 @@ export function buildClientState(db: Database.Database, userId: string) {
       cibilScore: score,
     },
     consentPreferences: JSON.parse(user.consent_json),
+    notificationPreferences: (() => {
+      const defaults = {
+        billReminders: true,
+        paymentAlerts: true,
+        securityAlerts: true,
+        rewardsOffers: true,
+        scoreUpdates: true,
+      };
+      try {
+        const parsed = user.notification_prefs_json ? JSON.parse(user.notification_prefs_json) : {};
+        return {
+          billReminders: typeof parsed.billReminders === 'boolean' ? parsed.billReminders : defaults.billReminders,
+          paymentAlerts: typeof parsed.paymentAlerts === 'boolean' ? parsed.paymentAlerts : defaults.paymentAlerts,
+          securityAlerts: typeof parsed.securityAlerts === 'boolean' ? parsed.securityAlerts : defaults.securityAlerts,
+          rewardsOffers: typeof parsed.rewardsOffers === 'boolean' ? parsed.rewardsOffers : defaults.rewardsOffers,
+          scoreUpdates: typeof parsed.scoreUpdates === 'boolean' ? parsed.scoreUpdates : defaults.scoreUpdates,
+        };
+      } catch {
+        return defaults;
+      }
+    })(),
+    bankVerificationConfigured: bankProvider.configured,
+    bankVerificationMode: bankProvider.mode,
+    bureauIntegrationConfigured: bureauProvider.configured,
+    creditScoreSource: bureauProvider.mode,
+    upiLookupConfigured: upiLookupProvider.configured,
+    recentPayees: recentPayeeRows.map((p) => ({
+      id: p.id,
+      name: p.recipient_name,
+      vpa: p.recipient_vpa,
+      maskedHandle: p.masked_handle,
+      merchantId: p.merchant_id || undefined,
+      bankLabel: p.bank_label || undefined,
+      isPartner: Boolean(p.is_partner),
+      payCount: p.pay_count,
+      lastPaidAt: p.last_paid_at,
+    })),
     creditBuilder: (() => {
       const savedCb = JSON.parse(user.credit_builder_json || '{}');
       const hasBillPayments = txnRows.some(
@@ -372,6 +440,8 @@ export function buildClientState(db: Database.Database, userId: string) {
       upiLiteEnabled: Boolean(b.upi_lite_enabled),
       upiLiteBalance: b.upi_lite_balance,
       accountType: b.account_type,
+      verificationStatus: b.verification_status === 'verified' ? 'verified' : 'simulated',
+      verificationMode: b.verification_status === 'verified' && bankProvider.configured ? 'live' : 'demo',
     })),
     linkedCards: cardRows.map((c) => {
       const dueCalc = calculateDueStatus(c.due_date, c.current_due === 0);

@@ -7,17 +7,19 @@ import { BottomSheet } from './BottomSheet';
 import { SkeletonBlock } from './SkeletonLoader';
 
 const PROMPTS_EN = [
-  'Can I cover my upcoming dues?',
-  'Any hidden fees or duplicate charges?',
-  'How can I optimise cashback safely?',
-  'Which subscriptions increased in price?',
+  'How much do I owe this month?',
+  'Which bill is due next?',
+  'Show my recent transactions.',
+  'What is my credit utilisation?',
+  'How can I improve my credit habits?',
 ];
 
 const PROMPTS_HI = [
-  'क्या मैं अपने बकाया बिल चुका सकता हूँ?',
-  'क्या कोई छिपा हुआ शुल्क या डुप्लीकेट चार्ज है?',
-  'मैं सुरक्षित रूप से कैशबैक कैसे बढ़ा सकता हूँ?',
-  'किन सब्सक्रिप्शन की कीमत बढ़ी है?',
+  'इस महीने मुझे कितना बकाया देना है?',
+  'अगला कौन सा बिल देय है?',
+  'मेरे हाल के लेन-देन दिखाएँ।',
+  'मेरा क्रेडिट उपयोग कितना है?',
+  'मैं अपनी क्रेडिट आदतें कैसे सुधार सकता हूँ?',
 ];
 
 export const RyoAiWidget: React.FC = () => {
@@ -28,14 +30,14 @@ export const RyoAiWidget: React.FC = () => {
   const [messages, setMessages] = useState<RyoAiMessage[]>([]);
 
   const lang = state.language;
-  const firstName = (state.userProfile.fullName || 'Member').split(' ')[0];
+  const firstName = (state.userProfile.fullName || 'Member').split(/\s+/)[0] || 'Member';
   const initialGreeting: RyoAiMessage = {
     id: 'ryo-init',
     role: 'assistant',
     text:
       lang === 'hi'
-        ? `नमस्ते ${firstName}, मैं Ryo AI हूँ। आपके बैंक बैलेंस, ${state.linkedCards.length} कार्ड, बिल देय तिथियों और सब्सक्रिप्शन के आधार पर पूछें।`
-        : `Hi ${firstName}, I'm Ryo AI. Ask about your dues coverage, upcoming deadlines, safe cashback options, hidden card fees, or subscriptions.`,
+        ? `नमस्ते ${firstName}, मैं Ryo AI हूँ। अपने बकाया, अगले बिल, हाल के लेन-देन, क्रेडिट उपयोग (${state.linkedCards.length} कार्ड) या क्रेडिट आदतों के बारे में पूछें।`
+        : `Hi ${firstName}, I'm Ryo AI. Ask about what you owe this month, your next bill due, recent transactions, credit utilisation, or credit habits.`,
     timestamp: 'Now',
     groundedSource: 'Live Account Context',
     category: 'factual_summary',
@@ -92,25 +94,25 @@ export const RyoAiWidget: React.FC = () => {
 
   return (
     <>
-      {/* Compact unobtrusive Ryo AI launcher */}
+      {/* Refined floating Ryo AI launcher with clear spacing above BottomNav */}
       <button
         type="button"
         onClick={() => setOpen(true)}
         aria-label="Open Ryo AI financial assistant"
-        className="absolute bottom-[78px] right-4 z-30 min-h-[40px] px-3.5 rounded-full bg-[var(--rupyo-surface)] border border-[var(--rupyo-border-strong)] text-[var(--rupyo-text)] font-medium text-xs flex items-center gap-1.5 shadow-lg hover:border-[var(--rupyo-accent)] active:scale-95 transition-all"
+        className="absolute bottom-[calc(82px+env(safe-area-inset-bottom))] right-4 z-30 h-[44px] px-3.5 rounded-full bg-[var(--rupyo-surface)]/95 backdrop-blur-md border border-[var(--rupyo-accent)]/35 text-[var(--rupyo-text)] font-medium text-[12px] tracking-[0.01em] flex items-center gap-2 shadow-[0_8px_24px_rgba(0,0,0,0.28)] hover:border-[var(--rupyo-accent)]/70 active:scale-[0.96] transition-all focus-visible:outline-2 focus-visible:outline-[var(--rupyo-accent)]"
       >
-        <Sparkles className="w-3.5 h-3.5 text-[var(--rupyo-accent)]" />
+        <Sparkles className="w-[15px] h-[15px] text-[var(--rupyo-accent)] shrink-0" strokeWidth={1.8} />
         <span>Ryo AI</span>
       </button>
 
       <BottomSheet
         open={open}
         onClose={() => setOpen(false)}
-        title="Ryo AI Financial Assistant"
+        title="Ryo AI"
         subtitle={
           lang === 'hi'
             ? 'आपके वास्तविक खाता डेटा पर आधारित · शैक्षिक जानकारी'
-            : 'Grounded on your live balances & bills · Informational only'
+            : 'Grounded on your live balances, bills & transactions'
         }
         footer={
           <form
@@ -124,7 +126,11 @@ export const RyoAiWidget: React.FC = () => {
               type="text"
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder={lang === 'hi' ? 'अपने बिल, बैलेंस या शुल्क के बारे में पूछें...' : 'Ask about dues, fees, or cashback...'}
+              placeholder={
+                lang === 'hi'
+                  ? 'बकाया, लेन-देन या क्रेडिट उपयोग पूछें...'
+                  : 'Ask about dues, bills, or utilisation...'
+              }
               className="flex-1 min-h-[46px] px-3.5 rounded-xl bg-[var(--rupyo-surface)] border border-[var(--rupyo-border)] text-sm text-[var(--rupyo-text)] placeholder:text-[var(--rupyo-muted)] focus:outline-none focus:border-[var(--rupyo-accent)]"
             />
             <button
@@ -133,7 +139,7 @@ export const RyoAiWidget: React.FC = () => {
               aria-label="Send message to Ryo AI"
               className="min-w-[48px] min-h-[46px] rounded-xl btn-primary flex items-center justify-center disabled:opacity-45"
             >
-              <Send className="w-4 h-4" />
+              <Send className="w-4 h-4" strokeWidth={1.85} />
             </button>
           </form>
         }
@@ -145,7 +151,7 @@ export const RyoAiWidget: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setMessages([])}
-                className="text-[var(--rupyo-accent)] flex items-center gap-1 shrink-0"
+                className="text-[var(--rupyo-accent)] flex items-center gap-1 shrink-0 min-h-[28px]"
               >
                 <X className="w-3 h-3" />
                 <span>Clear</span>
@@ -153,13 +159,13 @@ export const RyoAiWidget: React.FC = () => {
             )}
           </div>
 
-          <div className="flex gap-1.5 overflow-x-auto no-scrollbar">
+          <div className="flex gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
             {prompts.map((q) => (
               <button
                 key={q}
                 type="button"
                 onClick={() => sendQuery(q)}
-                className="shrink-0 min-h-[38px] px-3 rounded-xl bg-[var(--rupyo-inset)] border border-[var(--rupyo-border)] text-xs text-[var(--rupyo-text)] hover:border-[var(--rupyo-accent)]"
+                className="shrink-0 min-h-[38px] px-3 rounded-xl bg-[var(--rupyo-inset)] border border-[var(--rupyo-border)] text-xs text-[var(--rupyo-text)] hover:border-[var(--rupyo-accent)]/70 active:scale-[0.98] transition-all"
               >
                 {q}
               </button>
@@ -179,7 +185,7 @@ export const RyoAiWidget: React.FC = () => {
                 {m.role === 'assistant' && (
                   <div className="flex items-center justify-between gap-2 mb-1">
                     <span className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--rupyo-accent)]">
-                      <Bot className="w-3.5 h-3.5" />
+                      <Bot className="w-3.5 h-3.5" strokeWidth={1.7} />
                       <span>Ryo AI</span>
                     </span>
                     {m.category && (
@@ -191,7 +197,7 @@ export const RyoAiWidget: React.FC = () => {
                 )}
                 <p>{m.text}</p>
                 {m.groundedSource && (
-                  <p className="text-[11px] text-[var(--rupyo-muted)] mt-1.5">Source: {m.groundedSource}</p>
+                  <p className="text-[10.5px] text-[var(--rupyo-muted)] mt-1.5">Source: {m.groundedSource}</p>
                 )}
               </div>
             ))}

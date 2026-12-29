@@ -1,25 +1,39 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Award,
   Bell,
+  Building2,
+  Car,
   CheckCircle2,
   ChevronRight,
   Clock,
-  CreditCard,
+  CreditCard as CardIcon,
+  Droplets,
+  Flame,
   Gauge,
+  Landmark,
+  Percent,
+  Plus,
   QrCode,
   ReceiptText,
+  Repeat,
+  Settings,
+  Shield,
   ShieldAlert,
   ShieldCheck,
+  Smartphone,
+  Sparkles,
   TrendingUp,
+  Tv,
+  Wifi,
+  Zap,
 } from 'lucide-react';
 import { BottomSheet } from '../../components/common/BottomSheet';
-import { NeoCard } from '../../components/common/NeoCard';
 import { TxnCategoryIcon } from '../../components/common/TxnCategoryIcon';
 import { useApp } from '../../context/AppContext';
-import { RUPYO_APP_ICON_URL } from '../../data/mockData';
-import { Transaction } from '../../types';
+import { BillCategory, Transaction } from '../../types';
+import { formatBillDueDate } from '../../utils/billPayHelpers';
 import { getCardMetalFinish } from '../../utils/cardTheme';
 import { formatINR } from '../../utils/formatters';
 import { t } from '../../utils/i18n';
@@ -30,6 +44,92 @@ import {
   getTxnStatusTextClass,
   shouldShowTxnRowStatus,
 } from '../../utils/transactionDisplay';
+
+type UpcomingItem = {
+  id: string;
+  kind: 'card' | 'utility';
+  category: BillCategory;
+  title: string;
+  subtitle: string;
+  amount: number;
+  dueDate: string;
+  statusLabel: string;
+  statusTone: 'danger' | 'warn' | 'muted';
+  priorityRank: number;
+  sortDateMs: number;
+  onClick: () => void;
+};
+
+type HomeInsightItem = {
+  id: string;
+  title: string;
+  detail: string;
+  actionLabel: string;
+  tone: 'danger' | 'warn' | 'accent';
+  priority: number;
+  icon: React.ComponentType<{ className?: string; strokeWidth?: number }>;
+  onClick: () => void;
+};
+
+function getGreeting(lang: 'en' | 'hi'): string {
+  const hour = new Date().getHours();
+  if (lang === 'hi') {
+    if (hour < 12) return 'सुप्रभात';
+    if (hour < 17) return 'नमस्कार';
+    return 'शुभ संध्या';
+  }
+  if (hour < 12) return 'Good morning';
+  if (hour < 17) return 'Good afternoon';
+  return 'Good evening';
+}
+
+function getInitials(fullName: string): string {
+  const parts = fullName.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'R';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
+function getBillIcon(category: BillCategory) {
+  switch (category) {
+    case 'Credit Card':
+      return CardIcon;
+    case 'Electricity':
+      return Zap;
+    case 'Water':
+      return Droplets;
+    case 'Gas':
+      return Flame;
+    case 'Broadband':
+      return Wifi;
+    case 'Mobile Recharge':
+      return Smartphone;
+    case 'DTH':
+      return Tv;
+    case 'Loans':
+      return Landmark;
+    case 'Insurance':
+      return Shield;
+    case 'FASTag':
+      return Car;
+    case 'Rent':
+      return Building2;
+    default:
+      return ReceiptText;
+  }
+}
+
+function getDuePriority(status?: string): number {
+  if (status === 'OVERDUE') return 0;
+  if (status === 'DUE_TODAY') return 1;
+  if (status === 'DUE_TOMORROW') return 2;
+  return 3;
+}
+
+function parseDueTime(iso: string): number {
+  const parsed = Date.parse(iso);
+  return Number.isNaN(parsed) ? Number.MAX_SAFE_INTEGER : parsed;
+}
 
 export const DashboardScreen: React.FC = () => {
   const {
@@ -48,69 +148,255 @@ export const DashboardScreen: React.FC = () => {
   const [busyAction, setBusyAction] = useState(false);
 
   const lang = state.language;
-  const firstName = (state.userProfile.fullName || 'Member').split(' ')[0];
+  const fullName = state.userProfile.fullName || 'Member';
+  const displayName = fullName.split(/\s+/)[0] || 'Member';
+  const initials = getInitials(fullName);
   const unreadNotifs = state.notifications.filter((n) => !n.read).length;
 
   const readiness = state.duesReadiness;
   const optimiser = state.cashbackOptimiser;
-
-  const totalDues = state.linkedCards.reduce((sum, c) => sum + c.currentDue, 0);
-  const urgentCard =
-    [...state.linkedCards]
-      .filter((c) => c.currentDue > 0)
-      .sort((a, b) => a.urgentDaysLeft - b.urgentDaysLeft)[0] || null;
-
+  const watchdog = state.subscriptionWatchdog;
   const activeProtectAlerts = state.protectAlerts.filter((a) => !a.resolved);
-  const cibilScore = state.bureauReports[state.selectedBureau].score;
 
-  // Strictly show the 3 most recent transactions on the Home Dashboard
+  const totalCardDues = useMemo(
+    () => state.linkedCards.reduce((sum, c) => sum + c.currentDue, 0),
+    [state.linkedCards]
+  );
+
+  const totalCreditLimit = useMemo(
+    () => state.linkedCards.reduce((sum, c) => sum + c.creditLimit, 0),
+    [state.linkedCards]
+  );
+
+  const aggregateUtilizationPct =
+    totalCreditLimit > 0 ? Math.round((totalCardDues / totalCreditLimit) * 100) : 0;
+
+  const urgentCard = useMemo(
+    () =>
+      [...state.linkedCards]
+        .filter((c) => c.currentDue > 0)
+        .sort((a, b) => a.urgentDaysLeft - b.urgentDaysLeft)[0] || null,
+    [state.linkedCards]
+  );
+
+  // Unified live list of unpaid obligations across cards, loans, utilities, and insurance
+  const allUpcomingPayments = useMemo<UpcomingItem[]>(() => {
+    const items: UpcomingItem[] = [];
+
+    for (const card of state.linkedCards) {
+      if (card.currentDue <= 0) continue;
+      const dueStatus = card.dueStatus || 'UPCOMING';
+      const statusTone: UpcomingItem['statusTone'] =
+        dueStatus === 'OVERDUE'
+          ? 'danger'
+          : dueStatus === 'DUE_TODAY' || dueStatus === 'DUE_TOMORROW'
+          ? 'warn'
+          : 'muted';
+      const statusLabel =
+        dueStatus === 'OVERDUE'
+          ? 'Overdue'
+          : dueStatus === 'DUE_TODAY'
+          ? 'Due today'
+          : lang === 'hi'
+          ? card.dueLabelHi || card.dueLabel
+          : card.dueLabel;
+
+      items.push({
+        id: `card-${card.id}`,
+        kind: 'card',
+        category: 'Credit Card',
+        title: `${card.bankName} ${card.cardName}`,
+        subtitle: `Credit Card · ···· ${card.lastFour}`,
+        amount: card.currentDue,
+        dueDate: card.dueDate,
+        statusLabel,
+        statusTone,
+        priorityRank: getDuePriority(dueStatus),
+        sortDateMs: parseDueTime(card.dueDate),
+        onClick: () =>
+          openRoute(
+            { view: 'bill-pay', preselectedCategory: 'Credit Card', preselectedCardId: card.id },
+            'cards'
+          ),
+      });
+    }
+
+    for (const bill of state.utilityBills) {
+      if (bill.status === 'PAID') continue;
+      const dueStatus = bill.dueStatus || 'UPCOMING';
+      const isPending = bill.status === 'PENDING';
+      const statusTone: UpcomingItem['statusTone'] =
+        dueStatus === 'OVERDUE'
+          ? 'danger'
+          : isPending || dueStatus === 'DUE_TODAY' || dueStatus === 'DUE_TOMORROW'
+          ? 'warn'
+          : 'muted';
+      const statusLabel = isPending
+        ? 'Pending'
+        : dueStatus === 'OVERDUE'
+        ? 'Overdue'
+        : dueStatus === 'DUE_TODAY'
+        ? 'Due today'
+        : lang === 'hi'
+        ? bill.dueLabelHi || bill.dueLabel
+        : bill.dueLabel;
+
+      items.push({
+        id: `bill-${bill.id}`,
+        kind: 'utility',
+        category: bill.category,
+        title: bill.billerName,
+        subtitle: bill.category,
+        amount: bill.billAmount,
+        dueDate: bill.dueDate,
+        statusLabel,
+        statusTone,
+        priorityRank: getDuePriority(dueStatus),
+        sortDateMs: parseDueTime(bill.dueDate),
+        onClick: () =>
+          openRoute(
+            { view: 'bill-pay', preselectedCategory: bill.category, preselectedBillId: bill.id },
+            'cards'
+          ),
+      });
+    }
+
+    return items.sort((a, b) => {
+      if (a.priorityRank !== b.priorityRank) return a.priorityRank - b.priorityRank;
+      return a.sortDateMs - b.sortDateMs;
+    });
+  }, [state.linkedCards, state.utilityBills, lang, openRoute]);
+
+  const upcomingPaymentsPreview = allUpcomingPayments.slice(0, 3);
+  const upcomingTotalAmount = useMemo(
+    () => allUpcomingPayments.reduce((sum, item) => sum + item.amount, 0),
+    [allUpcomingPayments]
+  );
+
+  // Strictly show the 3 most recent transactions on Home
   const recentActivity = state.transactions.slice(0, 3);
 
-  // Surface at most 2 highest-priority alerts
-  const topAlerts: Array<{
-    id: string;
-    title: string;
-    subtitle: string;
-    tone: 'danger' | 'warn';
-    icon: React.ComponentType<{ className?: string }>;
-    onClick: () => void;
-  }> = [];
+  // Prioritised data-backed Insights & Alerts across all 6 categories (zero fabricated alerts)
+  const insightsAndAlerts = useMemo<HomeInsightItem[]>(() => {
+    const list: HomeInsightItem[] = [];
 
-  if (urgentCard && (urgentCard.dueStatus === 'OVERDUE' || urgentCard.dueStatus === 'DUE_TODAY')) {
-    topAlerts.push({
-      id: `due-${urgentCard.id}`,
-      title: `${urgentCard.bankName} bill ${urgentCard.dueStatus === 'OVERDUE' ? 'overdue' : 'due today'}`,
-      subtitle: `${formatINR(urgentCard.currentDue)} outstanding`,
-      tone: 'danger',
-      icon: AlertTriangle,
-      onClick: () =>
-        openRoute({ view: 'bill-pay', preselectedCategory: 'Credit Card', preselectedCardId: urgentCard.id }, 'cards'),
-    });
-  }
-  if (activeProtectAlerts.length > 0 && topAlerts.length < 2) {
-    const first = activeProtectAlerts[0];
-    topAlerts.push({
-      id: `shield-${first.id}`,
-      title: first.title,
-      subtitle: `${formatINR(first.amount)} · ${first.cardLabel}`,
-      tone: first.severity === 'crimson' ? 'danger' : 'warn',
-      icon: ShieldAlert,
-      onClick: () => openRoute({ view: 'protect' }),
-    });
-  }
-  if (state.subscriptionWatchdog.priceHikeCount > 0 && topAlerts.length < 2) {
-    const hikeSub = state.subscriptionWatchdog.subscriptions.find((s) => s.status === 'PRICE_HIKE');
+    // 1. Payment reminders (overdue / due today across cards & bills)
+    const urgentBill = allUpcomingPayments.find(
+      (item) => item.priorityRank === 0 || item.priorityRank === 1
+    );
+    if (urgentBill) {
+      list.push({
+        id: `reminder-${urgentBill.id}`,
+        title: `${urgentBill.title} ${urgentBill.priorityRank === 0 ? 'overdue' : 'due today'}`,
+        detail: `${formatINR(urgentBill.amount)} · ${formatBillDueDate(urgentBill.dueDate)}`,
+        actionLabel: 'View Bill',
+        tone: 'danger',
+        priority: 1,
+        icon: AlertTriangle,
+        onClick: urgentBill.onClick,
+      });
+    }
+
+    // 2. Unusual transaction / Shield alerts
+    if (activeProtectAlerts.length > 0) {
+      const first = activeProtectAlerts[0];
+      list.push({
+        id: `shield-${first.id}`,
+        title: first.title,
+        detail: `${formatINR(first.amount)} · ${first.cardLabel}`,
+        actionLabel: 'Review Charge',
+        tone: first.severity === 'crimson' ? 'danger' : 'warn',
+        priority: first.severity === 'crimson' ? 2 : 3,
+        icon: ShieldAlert,
+        onClick: () => openRoute({ view: 'protect' }),
+      });
+    }
+
+    // 3. Loan EMI reminder (if an unpaid loan exists and wasn't already surfaced as urgent reminder)
+    const loanDue = allUpcomingPayments.find(
+      (item) => item.category === 'Loans' && item.id !== urgentBill?.id
+    );
+    if (loanDue) {
+      list.push({
+        id: `loan-${loanDue.id}`,
+        title: `${loanDue.title} upcoming`,
+        detail: `${formatINR(loanDue.amount)} · ${loanDue.statusLabel}`,
+        actionLabel: 'View Bill',
+        tone: loanDue.priorityRank <= 1 ? 'danger' : 'warn',
+        priority: 4,
+        icon: Landmark,
+        onClick: loanDue.onClick,
+      });
+    }
+
+    // 4. Subscription price hike or upcoming renewal
+    const hikeSub = watchdog.subscriptions.find((s) => s.status === 'PRICE_HIKE');
     if (hikeSub) {
-      topAlerts.push({
-        id: `hike-${hikeSub.id}`,
-        title: `${hikeSub.merchant} price increased`,
-        subtitle: `${formatINR(hikeSub.previousAmount)} → ${formatINR(hikeSub.currentAmount)}`,
+      list.push({
+        id: `sub-hike-${hikeSub.id}`,
+        title: `${hikeSub.merchant} renewal increased`,
+        detail: `${formatINR(hikeSub.previousAmount)} → ${formatINR(hikeSub.currentAmount)}`,
+        actionLabel: 'View Details',
         tone: 'warn',
+        priority: 5,
         icon: TrendingUp,
         onClick: () => openRoute({ view: 'notifications' }),
       });
+    } else if (watchdog.subscriptions.length > 0) {
+      const nextSub = watchdog.subscriptions[0];
+      list.push({
+        id: `sub-renew-${nextSub.id}`,
+        title: `${nextSub.merchant} renewal`,
+        detail: `${formatINR(nextSub.currentAmount)} · ${nextSub.nextRenewalDate}`,
+        actionLabel: 'View Details',
+        tone: 'accent',
+        priority: 7,
+        icon: Repeat,
+        onClick: () => openRoute({ view: 'notifications' }),
+      });
     }
-  }
+
+    // 5. High credit utilisation insight (>30%)
+    if (totalCreditLimit > 0 && aggregateUtilizationPct > 30) {
+      list.push({
+        id: 'util-high',
+        title: `Credit utilisation at ${aggregateUtilizationPct}%`,
+        detail: `${formatINR(totalCardDues)} of ${formatINR(totalCreditLimit)} used`,
+        actionLabel: 'View Score',
+        tone: aggregateUtilizationPct >= 60 ? 'danger' : 'warn',
+        priority: 6,
+        icon: Percent,
+        onClick: () => openRoute({ view: 'score' }),
+      });
+    }
+
+    // 6. Actionable cashback opportunity
+    const topCashback = optimiser.opportunities.find((o) => o.actionable);
+    if (!optimiser.liquidityGuardActive && topCashback && optimiser.remainingCap > 0) {
+      list.push({
+        id: `cb-${topCashback.campaignId}`,
+        title: `${topCashback.merchantName} cashback open`,
+        detail: `Up to ${formatINR(topCashback.estimatedReward)} · ${formatINR(optimiser.remainingCap)} cap left`,
+        actionLabel: 'Explore Offers',
+        tone: 'accent',
+        priority: 8,
+        icon: Sparkles,
+        onClick: () => setActiveTab('rewards'),
+      });
+    }
+
+    return list.sort((a, b) => a.priority - b.priority).slice(0, 3);
+  }, [
+    allUpcomingPayments,
+    activeProtectAlerts,
+    watchdog.subscriptions,
+    totalCreditLimit,
+    aggregateUtilizationPct,
+    totalCardDues,
+    optimiser,
+    openRoute,
+    setActiveTab,
+  ]);
 
   const readinessMeta =
     readiness.status === 'COVERED'
@@ -123,127 +409,164 @@ export const DashboardScreen: React.FC = () => {
 
   const quickActions = [
     { label: 'Scan & Pay', icon: QrCode, onClick: () => setActiveTab('pay') },
-    { label: 'Cards', icon: CreditCard, onClick: () => setActiveTab('cards') },
-    {
-      label: 'Bills',
-      icon: ReceiptText,
-      onClick: () => openRoute({ view: 'bill-pay', preselectedCategory: 'Credit Card' }, 'cards'),
-    },
+    { label: 'Cards', icon: CardIcon, onClick: () => openRoute({ view: 'root', initialTab: 'cards' }, 'cards') },
+    { label: 'Bills', icon: ReceiptText, onClick: () => openRoute({ view: 'root', initialTab: 'bills' }, 'cards') },
     { label: 'Score', icon: Gauge, onClick: () => openRoute({ view: 'score' }) },
     { label: 'Rewards', icon: Award, onClick: () => setActiveTab('rewards') },
   ];
 
   return (
-    <div className="px-5 pt-6 pb-24 space-y-7">
-      {/* Section 1: Minimal Editorial Header */}
+    <div className="px-5 pt-5 pb-28 space-y-6">
+      {/* 1. Refined Header & User Identity */}
       <header className="flex items-center justify-between gap-3">
         <button
           type="button"
           onClick={() => setActiveTab('profile')}
-          className="flex items-center gap-3 min-h-[44px] text-left rounded-xl focus-visible:outline-2 focus-visible:outline-[var(--rupyo-accent)]"
+          aria-label="Open profile"
+          className="flex items-center gap-3 min-h-[44px] min-w-0 text-left rounded-xl focus-visible:outline-2 focus-visible:outline-[var(--rupyo-accent)] active:opacity-85 transition-opacity"
         >
           {state.userProfile.avatarUrl ? (
             <img
               src={state.userProfile.avatarUrl}
-              alt={firstName}
-              className="w-10 h-10 rounded-full object-cover border border-[var(--rupyo-border-strong)]"
+              alt={displayName}
+              className="w-10 h-10 rounded-full object-cover border border-[var(--rupyo-accent)]/40 shrink-0"
             />
           ) : (
-            <img
-              src={RUPYO_APP_ICON_URL}
-              alt="RUPYO"
-              className="w-10 h-10 rounded-[12px] object-cover bg-black"
-            />
+            <div className="w-10 h-10 rounded-full bg-[var(--rupyo-surface)] border border-[var(--rupyo-accent)]/45 flex items-center justify-center shrink-0">
+              <span className="text-[13px] font-semibold tracking-[0.04em] text-[var(--rupyo-accent)]">
+                {initials}
+              </span>
+            </div>
           )}
-          <div>
-            <p className="rupyo-label">{t(lang, 'welcomeBack')}</p>
-            <h1 className="font-editorial text-[26px] text-[var(--rupyo-text)] leading-[1.08] mt-0.5">
-              {firstName}
+          <div className="min-w-0">
+            <p className="text-[11px] font-medium tracking-[0.02em] text-[var(--rupyo-muted)] leading-none">
+              {getGreeting(lang)}
+            </p>
+            <h1 className="text-[18px] font-semibold text-[var(--rupyo-text)] leading-tight mt-1 truncate">
+              {displayName}
             </h1>
           </div>
         </button>
 
-        <button
-          type="button"
-          aria-label="Open notifications"
-          onClick={() => openRoute({ view: 'notifications' })}
-          className="relative min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full border border-[var(--rupyo-border)] bg-[var(--rupyo-surface)] text-[var(--rupyo-text)] hover:border-[var(--rupyo-border-strong)] transition-colors"
-        >
-          <Bell className="w-[18px] h-[18px]" strokeWidth={1.65} />
-          {unreadNotifs > 0 && (
-            <span className="absolute top-2.5 right-2.5 w-2 h-2 rounded-full bg-[var(--rupyo-accent)] ring-2 ring-[var(--rupyo-surface)]" />
-          )}
-        </button>
-      </header>
-
-      {/* Section 2: Hero Financial Summary (Total Outstanding Credit Card Dues) */}
-      <section className="space-y-4">
-        <div className="space-y-1.5">
-          <p className="rupyo-label">Total Outstanding Dues</p>
-          <p className="text-[40px] font-semibold tabular-nums text-[var(--rupyo-text)] leading-[1.05] tracking-[-0.03em]">
-            {formatINR(totalDues)}
-          </p>
-          <p className="text-xs text-[var(--rupyo-muted)] pt-1">
-            {urgentCard ? (
-              <>
-                Next due <span className="font-medium text-[var(--rupyo-text)]">{urgentCard.bankName}</span>
-                {' · '}
-                <span
-                  className={
-                    urgentCard.dueStatus === 'OVERDUE'
-                      ? 'text-[var(--rupyo-crimson)] font-medium'
-                      : urgentCard.dueStatus === 'DUE_TODAY'
-                      ? 'text-[var(--rupyo-amber)] font-medium'
-                      : 'text-[var(--rupyo-text-secondary)]'
-                  }
-                >
-                  {lang === 'hi' ? urgentCard.dueLabelHi || urgentCard.dueLabel : urgentCard.dueLabel}
-                </span>
-              </>
-            ) : (
-              <span className="text-[var(--rupyo-success)] font-medium">All cards settled for this cycle</span>
-            )}
-          </p>
-        </div>
-
-        {/* Quiet Secondary Metrics Strip */}
-        <div className="flex items-center justify-between py-3 border-y border-[var(--rupyo-border)] text-xs gap-3">
+        <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
-            onClick={() => openRoute({ view: 'score' })}
-            className="text-left hover:opacity-80 transition-opacity min-w-0"
+            aria-label="Open notifications"
+            onClick={() => openRoute({ view: 'notifications' })}
+            className="relative min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full border border-[var(--rupyo-border)] bg-[var(--rupyo-surface)] text-[var(--rupyo-text)] hover:border-[var(--rupyo-border-strong)] active:scale-95 transition-all"
           >
-            <span className="text-[var(--rupyo-muted)] block text-[11px]">{state.selectedBureau} Score</span>
-            <span className="font-semibold tabular-nums text-[var(--rupyo-text)] text-sm mt-0.5 block">
-              {cibilScore}
-            </span>
+            <Bell className="w-[18px] h-[18px]" strokeWidth={1.65} />
+            {unreadNotifs > 0 && (
+              <span
+                aria-hidden="true"
+                className="absolute top-2.5 right-2.5 w-2 h-2 rounded-full bg-[var(--rupyo-accent)] ring-2 ring-[var(--rupyo-surface)]"
+              />
+            )}
           </button>
 
           <button
             type="button"
-            onClick={() => setReadinessOpen(true)}
-            className="text-center hover:opacity-80 transition-opacity min-w-0"
+            aria-label="Open profile and settings"
+            onClick={() => setActiveTab('profile')}
+            className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full border border-[var(--rupyo-border)] bg-[var(--rupyo-surface)] text-[var(--rupyo-text)] hover:border-[var(--rupyo-border-strong)] active:scale-95 transition-all"
           >
-            <span className="text-[var(--rupyo-muted)] block text-[11px]">Readiness</span>
-            <span className={`inline-flex items-center gap-1 font-medium text-xs mt-1 ${readinessMeta.color}`}>
-              <ReadinessIcon className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">{readinessMeta.label}</span>
+            <Settings className="w-[18px] h-[18px]" strokeWidth={1.65} />
+          </button>
+        </div>
+      </header>
+
+      {/* 2. Primary Financial Overview Card */}
+      <section
+        aria-label="Financial Overview"
+        className="relative overflow-hidden rounded-[22px] bg-[var(--rupyo-surface)] border border-[var(--rupyo-border)] shadow-[var(--rupyo-card-shadow)] p-5 space-y-4"
+      >
+        <div
+          aria-hidden="true"
+          className="absolute inset-x-0 top-0 h-[1.5px] bg-gradient-to-r from-transparent via-[var(--rupyo-accent)]/60 to-transparent"
+        />
+
+        <div className="flex items-start justify-between gap-3">
+          <div className="space-y-1 min-w-0">
+            <p className="text-[11px] font-medium uppercase tracking-[0.12em] text-[var(--rupyo-muted)]">
+              Total Credit Card Dues
+            </p>
+            <p className="font-editorial text-[40px] leading-[1.05] text-[var(--rupyo-text)] tabular-nums tracking-[-0.01em]">
+              {formatINR(totalCardDues)}
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setReadinessOpen(true)}
+            aria-label="View payment readiness"
+            className={`shrink-0 min-h-[32px] px-2.5 rounded-lg inline-flex items-center gap-1 text-[11px] font-medium border border-[var(--rupyo-border)] bg-[var(--rupyo-inset)] hover:border-[var(--rupyo-border-strong)] transition-colors ${readinessMeta.color}`}
+          >
+            <ReadinessIcon className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
+            <span>{readinessMeta.label}</span>
+          </button>
+        </div>
+
+        <p className="text-xs text-[var(--rupyo-muted)] leading-snug">
+          {urgentCard ? (
+            <>
+              Next card due <span className="font-medium text-[var(--rupyo-text)]">{urgentCard.bankName}</span>
+              {' · '}
+              <span
+                className={
+                  urgentCard.dueStatus === 'OVERDUE'
+                    ? 'text-[var(--rupyo-crimson)] font-medium'
+                    : urgentCard.dueStatus === 'DUE_TODAY'
+                    ? 'text-[var(--rupyo-amber)] font-medium'
+                    : 'text-[var(--rupyo-text-secondary)]'
+                }
+              >
+                {lang === 'hi' ? urgentCard.dueLabelHi || urgentCard.dueLabel : urgentCard.dueLabel}
+              </span>
+            </>
+          ) : state.linkedCards.length > 0 ? (
+            <span className="text-[var(--rupyo-success)] font-medium">All linked cards settled</span>
+          ) : (
+            <span>Link a credit card to track dues</span>
+          )}
+        </p>
+
+        {/* Secondary Financial Metrics Strip */}
+        <div className="grid grid-cols-3 pt-4 border-t border-[var(--rupyo-border)] divide-x divide-[var(--rupyo-border)]">
+          <button
+            type="button"
+            onClick={() => openRoute({ view: 'root', initialTab: 'bills' }, 'cards')}
+            className="pr-2.5 text-left hover:opacity-80 transition-opacity min-w-0"
+          >
+            <span className="block text-[10.5px] text-[var(--rupyo-muted)] truncate">Upcoming</span>
+            <span className="block text-[13.5px] font-semibold tabular-nums text-[var(--rupyo-text)] mt-0.5 truncate">
+              {formatINR(upcomingTotalAmount)}
             </span>
           </button>
 
           <button
             type="button"
             onClick={() => setCashbackSheetOpen(true)}
-            className="text-right hover:opacity-80 transition-opacity min-w-0"
+            className="px-2.5 text-left hover:opacity-80 transition-opacity min-w-0"
           >
-            <span className="text-[var(--rupyo-muted)] block text-[11px]">Cashback</span>
-            <span className="font-semibold tabular-nums text-[var(--rupyo-success)] text-sm mt-0.5 block">
+            <span className="block text-[10.5px] text-[var(--rupyo-muted)] truncate">Cashback</span>
+            <span className="block text-[13.5px] font-semibold tabular-nums text-[var(--rupyo-text)] mt-0.5 truncate">
               {formatINR(state.cashbackBalance)}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('rewards')}
+            className="pl-2.5 text-left hover:opacity-80 transition-opacity min-w-0"
+          >
+            <span className="block text-[10.5px] text-[var(--rupyo-muted)] truncate">RUPYO Coins</span>
+            <span className="block text-[13.5px] font-semibold tabular-nums text-[var(--rupyo-accent)] mt-0.5 truncate">
+              {state.rewardsBalance.toLocaleString('en-IN')}
             </span>
           </button>
         </div>
 
-        {/* Single Dominant CTA */}
+        {/* Single Restrained Action */}
         {urgentCard ? (
           <button
             type="button"
@@ -253,9 +576,11 @@ export const DashboardScreen: React.FC = () => {
                 'cards'
               )
             }
-            className="w-full btn-primary flex items-center justify-center"
+            className="w-full btn-primary flex items-center justify-center gap-1.5"
           >
-            Pay {urgentCard.bankName} · {formatINR(urgentCard.currentDue)}
+            <span>Pay {urgentCard.bankName}</span>
+            <span aria-hidden="true">·</span>
+            <span className="tabular-nums">{formatINR(urgentCard.currentDue)}</span>
           </button>
         ) : (
           <button
@@ -263,25 +588,45 @@ export const DashboardScreen: React.FC = () => {
             onClick={() => setActiveTab('pay')}
             className="w-full btn-primary flex items-center justify-center gap-2"
           >
-            <QrCode className="w-4 h-4" />
+            <QrCode className="w-4 h-4" strokeWidth={1.85} />
             <span>Scan &amp; Pay</span>
           </button>
         )}
       </section>
 
-      {/* Section 3: Horizontal Credit Card Carousel */}
-      {state.linkedCards.length > 0 && (
-        <section aria-label="Your Credit Cards" className="space-y-3">
-          <div className="flex items-center justify-between">
-            <h2 className="rupyo-label">Your Cards</h2>
-            <button
-              type="button"
-              onClick={() => setActiveTab('cards')}
-              className="text-xs font-medium text-[var(--rupyo-accent)] hover:underline min-h-[28px]"
-            >
-              {t(lang, 'viewAll')}
-            </button>
-          </div>
+      {/* 3. Compact Your Cards Carousel (Kept Below Overview) */}
+      <section aria-label="Your Credit Cards" className="space-y-2.5">
+        <div className="flex items-center justify-between">
+          <h2 className="rupyo-label">Your Cards</h2>
+          <button
+            type="button"
+            onClick={() => openRoute({ view: 'root', initialTab: 'cards' }, 'cards')}
+            className="text-xs font-medium text-[var(--rupyo-accent)] hover:underline min-h-[28px]"
+          >
+            {t(lang, 'viewAll')}
+          </button>
+        </div>
+
+        {state.linkedCards.length === 0 ? (
+          <button
+            type="button"
+            onClick={() => openRoute({ view: 'root', initialTab: 'cards' }, 'cards')}
+            className="w-full rounded-[16px] border border-dashed border-[var(--rupyo-border-strong)] bg-[var(--rupyo-surface)] px-4 py-4 flex items-center justify-between text-left hover:border-[var(--rupyo-accent)] transition-colors"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <span className="w-9 h-9 rounded-full bg-[var(--rupyo-inset)] border border-[var(--rupyo-border)] flex items-center justify-center shrink-0">
+                <Plus className="w-4 h-4 text-[var(--rupyo-accent)]" strokeWidth={1.8} />
+              </span>
+              <div className="min-w-0">
+                <p className="text-[13px] font-medium text-[var(--rupyo-text)]">Add a credit card</p>
+                <p className="text-[11px] text-[var(--rupyo-muted)] truncate">
+                  Track statements, limits, and due dates
+                </p>
+              </div>
+            </div>
+            <ChevronRight className="w-4 h-4 text-[var(--rupyo-muted)] shrink-0" />
+          </button>
+        ) : (
           <div className="flex gap-3 overflow-x-auto no-scrollbar snap-x snap-mandatory -mx-5 px-5 pb-1">
             {state.linkedCards.map((card) => {
               const isPaid = card.currentDue === 0;
@@ -291,44 +636,54 @@ export const DashboardScreen: React.FC = () => {
                   key={card.id}
                   type="button"
                   onClick={() => openRoute({ view: 'card-detail', cardId: card.id }, 'cards')}
-                  className={`snap-start shrink-0 w-[238px] rounded-[18px] p-4 bg-gradient-to-br card-metal-sheen border text-left text-[#F5F3EF] space-y-5 shadow-[0_8px_24px_rgba(0,0,0,0.22)] active:scale-[0.985] transition-transform ${getCardMetalFinish(
+                  className={`snap-start shrink-0 w-[216px] rounded-[16px] p-3.5 bg-gradient-to-br card-metal-sheen border text-left text-[#F5F3EF] space-y-4 shadow-[0_8px_22px_rgba(0,0,0,0.22)] active:scale-[0.985] transition-transform ${getCardMetalFinish(
                     card
                   )}`}
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <p className="text-[10.5px] uppercase tracking-[0.08em] text-[#9E9A92]">{card.bankName}</p>
-                      <p className="text-sm font-medium mt-0.5 truncate">{card.cardName}</p>
+                      <p className="text-[10px] uppercase tracking-[0.09em] text-[#A29E95] truncate">
+                        {card.bankName}
+                      </p>
+                      <p className="text-[13px] font-medium mt-0.5 truncate">{card.cardName}</p>
                     </div>
-                    <span className="text-[11px] font-mono-tabular text-[#B8B4AC] shrink-0">
+                    <span className="text-[10.5px] font-mono-tabular text-[#BCB7AE] shrink-0">
                       ···· {card.lastFour}
                     </span>
                   </div>
 
                   <div className="flex items-end justify-between gap-2">
                     <div>
-                      <p className="text-[10px] uppercase tracking-[0.06em] text-[#929292]">Due</p>
-                      <p className="text-lg font-semibold font-mono-tabular leading-tight mt-0.5">
+                      <p className="text-[9.5px] uppercase tracking-[0.08em] text-[#929292]">Due</p>
+                      <p className="text-[16px] font-semibold tabular-nums leading-tight mt-0.5">
                         {formatINR(card.currentDue)}
                       </p>
                     </div>
                     <span
-                      className={`text-[11px] font-medium ${
+                      className={`text-[10.5px] font-medium whitespace-nowrap ${
                         isPaid ? 'text-[#39C982]' : isOverdue ? 'text-[#E66B6B]' : 'text-[#D6C28A]'
                       }`}
                     >
-                      {isPaid ? 'Paid' : card.cardFrozen ? 'Frozen' : card.dueStatus === 'OVERDUE' ? 'Overdue' : card.dueLabel}
+                      {isPaid
+                        ? 'Settled'
+                        : card.cardFrozen
+                        ? 'Frozen'
+                        : card.dueStatus === 'OVERDUE'
+                        ? 'Overdue'
+                        : card.dueStatus === 'DUE_TODAY'
+                        ? 'Due today'
+                        : card.dueLabel}
                     </span>
                   </div>
                 </button>
               );
             })}
           </div>
-        </section>
-      )}
+        )}
+      </section>
 
-      {/* Section 4: 5 Minimal Quick Actions */}
-      <section aria-label="Quick Actions" className="grid grid-cols-5 gap-1.5">
+      {/* 4. Five Quick Actions */}
+      <section aria-label="Quick Actions" className="grid grid-cols-5 gap-1">
         {quickActions.map((action) => {
           const Icon = action.icon;
           return (
@@ -336,10 +691,10 @@ export const DashboardScreen: React.FC = () => {
               key={action.label}
               type="button"
               onClick={action.onClick}
-              className="min-h-[68px] rounded-[14px] flex flex-col items-center justify-center gap-2 px-0.5 hover:bg-[var(--rupyo-surface)] active:scale-[0.96] transition-all"
+              className="min-h-[68px] rounded-[14px] flex flex-col items-center justify-center gap-2 px-0.5 hover:bg-[var(--rupyo-surface)] active:scale-[0.95] transition-all focus-visible:outline-2 focus-visible:outline-[var(--rupyo-accent)]"
             >
-              <span className="w-10 h-10 rounded-full border border-[var(--rupyo-border)] bg-[var(--rupyo-surface)] flex items-center justify-center">
-                <Icon className="w-[17px] h-[17px] text-[var(--rupyo-text)]" strokeWidth={1.65} />
+              <span className="w-11 h-11 rounded-full border border-[var(--rupyo-border)] bg-[var(--rupyo-surface)] flex items-center justify-center">
+                <Icon className="w-[18px] h-[18px] text-[var(--rupyo-text)]" strokeWidth={1.6} />
               </span>
               <span className="text-[10.5px] font-medium text-[var(--rupyo-text-secondary)] leading-none whitespace-nowrap">
                 {action.label}
@@ -349,8 +704,136 @@ export const DashboardScreen: React.FC = () => {
         })}
       </section>
 
-      {/* Section 5: Understated Recent Activity Ledger (Latest 3 Transactions Only) */}
-      <section className="space-y-3" aria-label="Recent Activity">
+      {/* 5. Upcoming Payments (Top 3 Prioritised Obligations) */}
+      <section aria-label="Upcoming Payments" className="space-y-2.5">
+        <div className="flex items-center justify-between">
+          <h2 className="rupyo-label">Upcoming Payments</h2>
+          <button
+            type="button"
+            onClick={() => openRoute({ view: 'root', initialTab: 'bills' }, 'cards')}
+            className="text-xs font-medium text-[var(--rupyo-accent)] hover:underline min-h-[28px]"
+          >
+            {t(lang, 'viewAll')}
+          </button>
+        </div>
+
+        {upcomingPaymentsPreview.length === 0 ? (
+          <div className="py-5 px-4 rounded-[16px] bg-[var(--rupyo-surface)] border border-[var(--rupyo-border)] flex items-center gap-3">
+            <CheckCircle2 className="w-4 h-4 text-[var(--rupyo-success)] shrink-0" strokeWidth={1.75} />
+            <p className="text-xs text-[var(--rupyo-text-secondary)]">
+              No upcoming payments due. All current obligations are settled.
+            </p>
+          </div>
+        ) : (
+          <div className="divide-y divide-[var(--rupyo-border)] border-y border-[var(--rupyo-border)]">
+            {upcomingPaymentsPreview.map((item) => {
+              const Icon = getBillIcon(item.category);
+              const statusClass =
+                item.statusTone === 'danger'
+                  ? 'text-[var(--rupyo-crimson)] font-medium'
+                  : item.statusTone === 'warn'
+                  ? 'text-[var(--rupyo-amber)] font-medium'
+                  : 'text-[var(--rupyo-muted)]';
+
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={item.onClick}
+                  className="w-full min-h-[60px] py-3.5 flex items-center justify-between gap-3 text-left hover:opacity-85 active:opacity-75 transition-opacity"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span className="w-9 h-9 rounded-full bg-[var(--rupyo-surface)] border border-[var(--rupyo-border)] flex items-center justify-center shrink-0">
+                      <Icon className="w-4 h-4 text-[var(--rupyo-muted)]" strokeWidth={1.65} />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-[13.5px] font-medium text-[var(--rupyo-text)] truncate">{item.title}</p>
+                      <p className="text-[11px] text-[var(--rupyo-muted)] truncate mt-0.5">
+                        {formatBillDueDate(item.dueDate)} ·{' '}
+                        <span className={statusClass}>{item.statusLabel}</span>
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <p className="text-[13.5px] font-semibold tabular-nums text-[var(--rupyo-text)]">
+                      {formatINR(item.amount)}
+                    </p>
+                    <ChevronRight className="w-3.5 h-3.5 text-[var(--rupyo-muted)]" strokeWidth={1.6} />
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* 6. Insights & Alerts (Data-Backed Only) */}
+      <section aria-label="Insights and Alerts" className="space-y-2.5">
+        <div className="flex items-center justify-between">
+          <h2 className="rupyo-label">Insights &amp; Alerts</h2>
+          <button
+            type="button"
+            onClick={() => openRoute({ view: 'notifications' })}
+            className="text-xs font-medium text-[var(--rupyo-accent)] hover:underline min-h-[28px]"
+          >
+            {t(lang, 'viewAll')}
+          </button>
+        </div>
+
+        {insightsAndAlerts.length === 0 ? (
+          <button
+            type="button"
+            onClick={() => openRoute({ view: 'protect' })}
+            className="w-full rounded-[16px] bg-[var(--rupyo-surface)] border border-[var(--rupyo-border)] px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:border-[var(--rupyo-border-strong)] transition-colors"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <ShieldCheck className="w-4 h-4 text-[var(--rupyo-success)] shrink-0" strokeWidth={1.75} />
+              <p className="text-xs font-medium text-[var(--rupyo-text)] truncate">
+                All statements and payments look clear
+              </p>
+            </div>
+            <ChevronRight className="w-4 h-4 text-[var(--rupyo-muted)] shrink-0" />
+          </button>
+        ) : (
+          <div className="space-y-2">
+            {insightsAndAlerts.map((alert) => {
+              const Icon = alert.icon;
+              const iconTone =
+                alert.tone === 'danger'
+                  ? 'text-[var(--rupyo-crimson)]'
+                  : alert.tone === 'warn'
+                  ? 'text-[var(--rupyo-amber)]'
+                  : 'text-[var(--rupyo-accent)]';
+
+              return (
+                <button
+                  key={alert.id}
+                  type="button"
+                  onClick={alert.onClick}
+                  className="w-full rounded-[16px] bg-[var(--rupyo-surface)] border border-[var(--rupyo-border)] px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:border-[var(--rupyo-border-strong)] active:scale-[0.99] transition-all"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span className="w-8 h-8 rounded-full bg-[var(--rupyo-inset)] border border-[var(--rupyo-border)] flex items-center justify-center shrink-0">
+                      <Icon className={`w-4 h-4 ${iconTone}`} strokeWidth={1.65} />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-[13px] font-medium text-[var(--rupyo-text)] truncate">{alert.title}</p>
+                      <p className="text-[11px] text-[var(--rupyo-muted)] truncate mt-0.5">{alert.detail}</p>
+                    </div>
+                  </div>
+                  <span className="shrink-0 text-[11px] font-medium text-[var(--rupyo-accent)] whitespace-nowrap">
+                    {alert.actionLabel}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* 7. Refined Recent Activity Ledger (Top 3 Only; No "Successful"; No Inline Cashback) */}
+      <section className="space-y-2.5" aria-label="Recent Activity">
         <div className="flex items-center justify-between">
           <h2 className="rupyo-label">{t(lang, 'recentActivity')}</h2>
           <button
@@ -373,7 +856,7 @@ export const DashboardScreen: React.FC = () => {
                 key={txn.id}
                 type="button"
                 onClick={() => setSelectedTxn(txn)}
-                className="w-full py-3.5 flex items-center justify-between gap-3 text-left hover:opacity-85 transition-opacity"
+                className="w-full min-h-[60px] py-3.5 flex items-center justify-between gap-3 text-left hover:opacity-85 active:opacity-75 transition-opacity"
               >
                 <div className="flex items-center gap-3 min-w-0">
                   <div className="w-9 h-9 rounded-full bg-[var(--rupyo-surface)] border border-[var(--rupyo-border)] flex items-center justify-center shrink-0">
@@ -382,7 +865,7 @@ export const DashboardScreen: React.FC = () => {
                   <div className="min-w-0">
                     <p className="text-[13.5px] font-medium text-[var(--rupyo-text)] truncate">{txn.title}</p>
                     <p className="text-[11px] text-[var(--rupyo-muted)] truncate mt-0.5">
-                      {txn.kind} · {txn.timestamp}
+                      {txn.category || txn.kind} · {txn.timestamp}
                     </p>
                   </div>
                 </div>
@@ -392,68 +875,11 @@ export const DashboardScreen: React.FC = () => {
                     {formatTxnAmountDisplay(txn, 'C')}
                   </p>
                   {shouldShowTxnRowStatus(txn) && (
-                    <p className={`text-[11px] ${getTxnStatusTextClass(txn)}`}>
-                      {txn.status}
-                    </p>
+                    <p className={`text-[11px] ${getTxnStatusTextClass(txn)}`}>{txn.status}</p>
                   )}
                 </div>
               </button>
             ))}
-          </div>
-        )}
-      </section>
-
-      {/* Section 6: Quiet Financial Insights & Alerts (Max 2 items) */}
-      <section className="space-y-2.5" aria-label="Important Alerts">
-        <div className="flex items-center justify-between">
-          <h2 className="rupyo-label">Insights &amp; Alerts</h2>
-          <button
-            type="button"
-            onClick={() => openRoute({ view: 'notifications' })}
-            className="text-xs font-medium text-[var(--rupyo-accent)] hover:underline min-h-[28px]"
-          >
-            {t(lang, 'viewAll')}
-          </button>
-        </div>
-
-        {topAlerts.length === 0 ? (
-          <NeoCard
-            onClick={() => openRoute({ view: 'protect' })}
-            className="px-4 py-3.5 flex items-center justify-between gap-3"
-          >
-            <div className="flex items-center gap-2.5 min-w-0">
-              <ShieldCheck className="w-4 h-4 text-[var(--rupyo-success)] shrink-0" />
-              <p className="text-xs font-medium text-[var(--rupyo-text)] truncate">
-                All statements and payments look clear
-              </p>
-            </div>
-            <ChevronRight className="w-4 h-4 text-[var(--rupyo-muted)] shrink-0" />
-          </NeoCard>
-        ) : (
-          <div className="space-y-2">
-            {topAlerts.map((alert) => {
-              const Icon = alert.icon;
-              return (
-                <NeoCard
-                  key={alert.id}
-                  onClick={alert.onClick}
-                  className="px-4 py-3.5 flex items-center justify-between gap-3"
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <Icon
-                      className={`w-4 h-4 shrink-0 ${
-                        alert.tone === 'danger' ? 'text-[var(--rupyo-crimson)]' : 'text-[var(--rupyo-amber)]'
-                      }`}
-                    />
-                    <div className="min-w-0">
-                      <p className="text-[13px] font-medium text-[var(--rupyo-text)] truncate">{alert.title}</p>
-                      <p className="text-xs text-[var(--rupyo-muted)] truncate">{alert.subtitle}</p>
-                    </div>
-                  </div>
-                  <ChevronRight className="w-4 h-4 text-[var(--rupyo-muted)] shrink-0" />
-                </NeoCard>
-              );
-            })}
           </div>
         )}
       </section>
@@ -549,7 +975,7 @@ export const DashboardScreen: React.FC = () => {
         </div>
       </BottomSheet>
 
-      {/* Transaction Receipt Sheet */}
+      {/* Transaction Receipt Sheet (Cashback & Full Status Live Here) */}
       <BottomSheet
         open={!!selectedTxn}
         onClose={() => setSelectedTxn(null)}
