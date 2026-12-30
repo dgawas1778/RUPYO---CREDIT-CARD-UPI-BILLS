@@ -1,8 +1,7 @@
 import {
   formatPaiseINR,
-  paiseToRupeesNumber,
-  parseDecimalStringToPaise,
   storedRupeesToPaise,
+  validateBillAmountInput,
 } from '../../shared/paymentValidation';
 import { BillCategory, CreditCard } from '../types';
 
@@ -167,50 +166,19 @@ export interface BillAmountValidationResult {
 
 /**
  * Validates bill/EMI payment amounts using pure string-to-paise integer math.
- * Enforces whole-rupee entry (matching the existing backend `/api/payments/bill` contract)
+ * Supports paise precision (up to 2 decimal places), matching UPI payments,
  * and prevents amounts from exceeding the outstanding bill amount.
  */
 export function validateBillPaymentAmount(
   rawAmount: string,
   outstandingDue: number
 ): BillAmountValidationResult {
-  const duePaise = storedRupeesToPaise(outstandingDue);
-  if (duePaise <= 0) {
-    return { valid: false, error: 'No outstanding amount due for this bill.' };
-  }
-
-  const trimmed = rawAmount.trim();
-  if (!trimmed) {
-    return { valid: false, error: 'Enter a payment amount.' };
-  }
-  if (trimmed.startsWith('-')) {
-    return { valid: false, error: 'Enter a valid payment amount.' };
-  }
-
-  const amountPaise = parseDecimalStringToPaise(trimmed);
-  if (amountPaise === null) {
-    return { valid: false, error: 'Enter a valid payment amount.' };
-  }
-  if (amountPaise < 100) {
-    return { valid: false, error: 'Enter an amount of at least ₹1.' };
-  }
-  if (amountPaise % 100 !== 0) {
-    return {
-      valid: false,
-      error: `Enter a whole rupee amount up to ${formatPaiseINR(duePaise)}.`,
-    };
-  }
-  if (amountPaise > duePaise) {
-    return {
-      valid: false,
-      error: `Amount cannot exceed outstanding due of ${formatPaiseINR(duePaise)}.`,
-    };
-  }
-
+  const res = validateBillAmountInput(rawAmount, outstandingDue);
   return {
-    valid: true,
-    amountPaise,
-    normalizedAmount: paiseToRupeesNumber(amountPaise),
+    valid: res.valid,
+    error: res.error,
+    amountPaise: res.amountPaise,
+    normalizedAmount: res.normalizedAmount,
   };
 }
 

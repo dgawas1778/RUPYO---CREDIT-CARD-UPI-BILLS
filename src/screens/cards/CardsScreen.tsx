@@ -37,9 +37,14 @@ import {
   ExpandedLoanOfferTemplate,
   calculateAmortization,
 } from '../../../shared/financeCatalog';
+import {
+  sanitizeUpiAmountInput,
+  validateConsumerIdentifier,
+} from '../../../shared/paymentValidation';
 import { AddCardSheet } from '../../components/cards/AddCardSheet';
 import { LoanApplicationSheet } from '../../components/cards/LoanApplicationSheet';
 import { RemoveCardSheet } from '../../components/cards/RemoveCardSheet';
+import { AcademicDemoNotice } from '../../components/common/AcademicDemoNotice';
 import { AuthorizationSheet, AuthorizedGrantPayload } from '../../components/common/AuthorizationSheet';
 import { BottomSheet } from '../../components/common/BottomSheet';
 import { NeoCard } from '../../components/common/NeoCard';
@@ -342,10 +347,15 @@ export const CardsScreen: React.FC = () => {
   };
 
   const handleFetchBill = async () => {
+    const idCheck = validateConsumerIdentifier(billCategory, consumerNumber, targetCardId);
+    if (!idCheck.valid) {
+      showToast(idCheck.error || 'Enter a valid consumer or account identifier.', 'amber');
+      return;
+    }
     setFetchingBill(true);
     setFetchedBill(null);
     try {
-      const res = await paymentService.fetchBill(billCategory, billerName, consumerNumber);
+      const res = await paymentService.fetchBill(billCategory, billerName, consumerNumber.trim());
       setFetchedBill(res);
       setSelectedBillId(res.billId);
       setCustomAmount(String(res.dueAmount));
@@ -433,12 +443,18 @@ export const CardsScreen: React.FC = () => {
       showToast(activeCardStatus.blockedReason || 'Payment unavailable for this card.', 'amber');
       return;
     }
+    const idCheck = validateConsumerIdentifier(billCategory, consumerNumber, targetCardId);
+    if (!idCheck.valid) {
+      showToast(idCheck.error || 'Enter a valid consumer or account identifier.', 'crimson');
+      return;
+    }
     const checked = validateBillPaymentAmount(customAmount, outstandingDue);
     if (!checked.valid || checked.normalizedAmount === undefined) {
       showToast(checked.error || 'Enter a valid payment amount.', 'crimson');
       return;
     }
     const amountNum = checked.normalizedAmount;
+    const rawAmountStr = customAmount.trim();
 
     const activeMethod = paymentMethod;
     const sourceLabel = selectedSourceBank
@@ -451,7 +467,7 @@ export const CardsScreen: React.FC = () => {
 
     await runPayment({
       title: titleLabel,
-      subtitle: `${billCategory} · ${consumerNumber}`,
+      subtitle: `${billCategory} · ${consumerNumber.trim()}`,
       amount: amountNum,
       paymentMethod: activeMethod,
       paymentSource: sourceLabel,
@@ -460,12 +476,12 @@ export const CardsScreen: React.FC = () => {
         paymentService.executeBillPayment({
           category: billCategory,
           billerName,
-          consumerNumber,
+          consumerNumber: consumerNumber.trim(),
           cardId: billCategory === 'Credit Card' ? targetCardId : undefined,
           billId: selectedBillId,
           sourceBankId: selectedSourceBank?.id || '',
           paymentMethod: activeMethod,
-          amount: amountNum,
+          amount: rawAmountStr,
           idempotencyKey,
           authGrantId: grant.authGrantId,
           authMethod: grant.authMethod,
@@ -582,6 +598,8 @@ export const CardsScreen: React.FC = () => {
             </p>
           </div>
         </div>
+
+        <AcademicDemoNotice compact />
 
         {/* Compact Scrollable Category Strip (all 11 BBPS categories) */}
         <div
@@ -876,13 +894,12 @@ export const CardsScreen: React.FC = () => {
                           <input
                             id="bill-amount-input"
                             type="text"
-                            inputMode="numeric"
+                            inputMode="decimal"
                             value={customAmount}
                             onChange={(e) => {
-                              const cleaned = e.target.value.replace(/[^\d.]/g, '').slice(0, 10);
-                              setCustomAmount(cleaned);
+                              setCustomAmount(sanitizeUpiAmountInput(e.target.value));
                             }}
-                            placeholder="0"
+                            placeholder="0.00"
                             aria-invalid={customAmount.trim().length > 0 && !billAmountValidation.valid}
                             className="rupyo-input min-h-[48px] pl-8 text-lg font-bold font-mono-tabular"
                           />

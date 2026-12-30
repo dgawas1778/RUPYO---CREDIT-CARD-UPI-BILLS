@@ -933,3 +933,126 @@ export async function verifyEmailOtpSession(
   db.prepare(`UPDATE otp_sessions SET consumed = 1 WHERE id = ?`).run(row.id);
   return { verified: true, statusCode: 200, message: 'Email verified successfully.' };
 }
+
+// ============================================================================
+// SINGLE-USE SIGNUP VERIFICATION TICKETS (bound to mobile + purpose='signup')
+// ============================================================================
+
+const SIGNUP_TICKET_TTL_MS = 15 * 60 * 1000; // 15 minutes
+const SIGNUP_TICKET_TTL_SECONDS = 900;
+
+interface StoredSignupTicket {
+  id: string;
+  tokenHash: string;
+  mobile: string;
+  purpose: 'signup';
+  expiresAt: number;
+  createdAt: number;
+}
+
+function hashSignupTicket(ticket: string): string {
+  return crypto.createHash('sha256').update(ticket).digest('hex');
+}
+
+function redisSignupTicketKey(tokenHash: string): string {
+  return `rupyo:signup-ticket:${tokenHash}`;
+}
+
+export async function issueSignupTicket(
+  mobile: string,
+  db?: Database.Database | null
+): Promise<{ signupTicket: string; expiresInSeconds: number }> {
+  const useRedis = isRedisConfigured();
+  if (!useRedis && isServerlessRuntime()) {
+    throw new Error('Persistent ticket storage is not configured for serverless deployment.');
+  }
+  if (!useRedis && !db) {
+    throw new Error('Database connection unavailable for signup ticket storage.');
+  }
+
+  const now = Date.now();
+  const ticketId = `st_${crypto.randomUUID()}`;
+  const rawToken = `sgt_${crypto.randomBytes(32).toString('base64url')}`;
+  const tokenHash = hashSignupTicket(rawToken);
+  const record: StoredSignupTicket = {
+    id: ticketId,
+    tokenHash,
+    mobile,
+    purpose: 'signup',
+    expiresAt: now + SIGNUP_TICKET_TTL_MS,
+    createdAt: now,
+  };
+
+  if (useRedis) {
+    await redisSet(redisSignupTicketKey(tokenHash), JSON.stringify(record), SIGNUP_TICKET_TTL_SECONDS);
+  } else {
+    db!
+      .prepare(
+        `INSERT INTO signup_tickets (id, token_hash, mobile, purpose, expires_at, consumed, created_at)
+         VALUES (?, ?, ?, 'signup', ?, 0, ?)`
+      )
+      .run(ticketId, tokenHash, mobile, record.expiresAt, now);
+  }
+
+  return { signupTicket: rawToken, expiresInSeconds: SIGNUP_TICKET_TTL_SECONDS };
+}
+
+export async function consumeSignupTicket(
+  ticket: string,
+  mobile: string,
+  db?: Database.Database | null
+): Promise<{ ok: boolean; error?: string }> {
+  const cleanTicket = String(ticket || '').trim();
+  if (!cleanTicket || !cleanTicket.startsWith('sgt_') || cleanTicket.length < 24) {
+    return { ok: false, error: 'Valid OTP verification ticket is required to complete signup.' };
+  }
+
+  const tokenHash = hashSignupTicket(cleanTicket);
+  const now = Date.now();
+  const useRedis = isRedisConfigured();
+
+  if (!useRedis && isServerlessRuntime()) {
+    return { ok: false, error: 'Persistent ticket storage is not configured for serverless deployment.' };
+  }
+
+  if (useRedis) {
+    const key = redisSignupTicketKey(tokenHash);
+    const [raw, deletedCount] = (await redisPipeline([
+      ['GET', key],
+      ['DEL', key],
+    ])) as [string | null, number];
+    if (!raw || deletedCount !== 1) {
+      return { ok: false, error: 'OTP verification ticket is invalid, expired, or already used. Please verify OTP again.' };
+    }
+    let parsed: StoredSignupTicket;
+    try {
+      parsed = JSON.parse(raw) as StoredSignupTicket;
+    } catch {
+      return { ok: false, error: 'Invalid OTP verification ticket.' };
+    }
+    if (parsed.purpose !== 'signup' || parsed.mobile !== mobile || now > parsed.expiresAt) {
+      return { ok: false, error: 'OTP verification ticket does not match this mobile number or has expired.' };
+    }
+    return { ok: true };
+  }
+
+  if (!db) {
+    return { ok: false, error: 'Database connection unavailable for signup ticket verification.' };
+  }
+
+  const info = db
+    .prepare(
+      `UPDATE signup_tickets
+       SET consumed = 1
+       WHERE token_hash = ? AND mobile = ? AND purpose = 'signup' AND consumed = 0 AND expires_at >= ?`
+    )
+    .run(tokenHash, mobile, now);
+
+  if (info.changes !== 1) {
+    return {
+      ok: false,
+      error: 'OTP verification ticket is invalid, expired, or already used. Please verify OTP again.',
+    };
+  }
+  return { ok: true };
+}

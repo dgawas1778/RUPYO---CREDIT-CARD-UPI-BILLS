@@ -3,28 +3,67 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React from 'react';
+import React, { Suspense, lazy } from 'react';
 import { BottomNav } from './components/layout/BottomNav';
 import { RyoAiWidget } from './components/common/RyoAiWidget';
+import { SkeletonBlock } from './components/common/SkeletonLoader';
 import { Snackbar } from './components/common/Snackbar';
 import { AppProvider, useApp } from './context/AppContext';
-import { CardsScreen } from './screens/cards/CardsScreen';
-import { DashboardScreen } from './screens/dashboard/DashboardScreen';
-import { OnboardingFlow } from './screens/onboarding/OnboardingFlow';
-import { AutopayScreen } from './screens/pay/AutopayScreen';
-import { MerchantDirectoryScreen } from './screens/pay/MerchantDirectoryScreen';
-import { PayScreen } from './screens/pay/PayScreen';
-import { NotificationsScreen } from './screens/profile/NotificationsScreen';
-import { NotificationSettingsScreen } from './screens/profile/NotificationSettingsScreen';
-import { BankAccountsScreen } from './screens/profile/BankAccountsScreen';
-import { PrivacyConsentScreen } from './screens/profile/PrivacyConsentScreen';
-import { ProfileScreen } from './screens/profile/ProfileScreen';
-import { SupportChatScreen } from './screens/profile/SupportChatScreen';
-import { SupportScreen } from './screens/profile/SupportScreen';
-import { ProtectScreen } from './screens/protect/ProtectScreen';
-import { RewardsScreen } from './screens/rewards/RewardsScreen';
-import { CreditBuilderScreen } from './screens/score/CreditBuilderScreen';
-import { ScoreScreen } from './screens/score/ScoreScreen';
+
+const CardsScreen = lazy(() => import('./screens/cards/CardsScreen').then((m) => ({ default: m.CardsScreen })));
+const DashboardScreen = lazy(() =>
+  import('./screens/dashboard/DashboardScreen').then((m) => ({ default: m.DashboardScreen }))
+);
+const OnboardingFlow = lazy(() =>
+  import('./screens/onboarding/OnboardingFlow').then((m) => ({ default: m.OnboardingFlow }))
+);
+const AutopayScreen = lazy(() =>
+  import('./screens/pay/AutopayScreen').then((m) => ({ default: m.AutopayScreen }))
+);
+const MerchantDirectoryScreen = lazy(() =>
+  import('./screens/pay/MerchantDirectoryScreen').then((m) => ({ default: m.MerchantDirectoryScreen }))
+);
+const PayScreen = lazy(() => import('./screens/pay/PayScreen').then((m) => ({ default: m.PayScreen })));
+const NotificationsScreen = lazy(() =>
+  import('./screens/profile/NotificationsScreen').then((m) => ({ default: m.NotificationsScreen }))
+);
+const NotificationSettingsScreen = lazy(() =>
+  import('./screens/profile/NotificationSettingsScreen').then((m) => ({ default: m.NotificationSettingsScreen }))
+);
+const BankAccountsScreen = lazy(() =>
+  import('./screens/profile/BankAccountsScreen').then((m) => ({ default: m.BankAccountsScreen }))
+);
+const PrivacyConsentScreen = lazy(() =>
+  import('./screens/profile/PrivacyConsentScreen').then((m) => ({ default: m.PrivacyConsentScreen }))
+);
+const ProfileScreen = lazy(() =>
+  import('./screens/profile/ProfileScreen').then((m) => ({ default: m.ProfileScreen }))
+);
+const SupportChatScreen = lazy(() =>
+  import('./screens/profile/SupportChatScreen').then((m) => ({ default: m.SupportChatScreen }))
+);
+const SupportScreen = lazy(() =>
+  import('./screens/profile/SupportScreen').then((m) => ({ default: m.SupportScreen }))
+);
+const ProtectScreen = lazy(() =>
+  import('./screens/protect/ProtectScreen').then((m) => ({ default: m.ProtectScreen }))
+);
+const RewardsScreen = lazy(() =>
+  import('./screens/rewards/RewardsScreen').then((m) => ({ default: m.RewardsScreen }))
+);
+const CreditBuilderScreen = lazy(() =>
+  import('./screens/score/CreditBuilderScreen').then((m) => ({ default: m.CreditBuilderScreen }))
+);
+const ScoreScreen = lazy(() => import('./screens/score/ScoreScreen').then((m) => ({ default: m.ScoreScreen })));
+
+const ScreenLoadingFallback: React.FC = () => (
+  <div className="px-5 pt-6 pb-24 space-y-4" aria-busy="true" aria-label="Loading screen">
+    <SkeletonBlock className="h-8 w-40 rounded-xl" />
+    <SkeletonBlock className="h-32 w-full rounded-2xl" />
+    <SkeletonBlock className="h-24 w-full rounded-2xl" />
+    <SkeletonBlock className="h-24 w-full rounded-2xl" />
+  </div>
+);
 
 const RupyoShell: React.FC = () => {
   const { state, activeTab, subRoute } = useApp();
@@ -69,7 +108,9 @@ const RupyoShell: React.FC = () => {
     <div className="min-h-screen w-full bg-[var(--rupyo-backdrop)] flex flex-col items-center justify-center sm:py-6 sm:px-4 transition-colors duration-200">
       {/* Centered Mobile Shell (mobile full-width, tablet 480px, desktop 430px) */}
       <div className="w-full md:max-w-[480px] lg:max-w-[430px] min-h-screen sm:min-h-[820px] sm:max-h-[900px] sm:rounded-[30px] bg-[var(--rupyo-shell)] sm:border sm:border-[var(--rupyo-border)] sm:shadow-[0_24px_70px_rgba(0,0,0,0.12)] dark:sm:shadow-[0_32px_90px_rgba(0,0,0,0.58)] flex flex-col overflow-hidden relative transition-colors duration-200">
-        <main className="flex-1 overflow-y-auto no-scrollbar">{renderMainContent()}</main>
+        <main className="flex-1 overflow-y-auto no-scrollbar">
+          <Suspense fallback={<ScreenLoadingFallback />}>{renderMainContent()}</Suspense>
+        </main>
         {showFloatingRyo && <RyoAiWidget />}
         {showBottomNav && <BottomNav />}
       </div>

@@ -12,6 +12,7 @@ import {
   SlidersHorizontal,
   X,
 } from 'lucide-react';
+import { AcademicDemoNotice } from '../../components/common/AcademicDemoNotice';
 import { AuthorizationSheet, AuthorizedGrantPayload } from '../../components/common/AuthorizationSheet';
 import { BottomSheet } from '../../components/common/BottomSheet';
 import { NeoCard } from '../../components/common/NeoCard';
@@ -423,6 +424,8 @@ export const PayScreen: React.FC = () => {
           History ({state.transactions.length})
         </button>
       </div>
+
+      <AcademicDemoNotice compact />
 
       {payViewMode === 'scan' ? (
         <div className="space-y-5">

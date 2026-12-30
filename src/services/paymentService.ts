@@ -81,7 +81,7 @@ export const paymentService = {
     amount: string | number;
     note?: string;
     idempotencyKey: string;
-    authGrantId?: string;
+    authGrantId: string;
     authMethod?: 'mpin' | 'biometric' | 'debit_otp' | 'netbanking';
   }): Promise<PaymentExecutionResult> {
     try {
@@ -107,9 +107,9 @@ export const paymentService = {
     billId?: string | null;
     sourceBankId: string;
     paymentMethod: string;
-    amount: number;
+    amount: string | number;
     idempotencyKey: string;
-    authGrantId?: string;
+    authGrantId: string;
     authMethod?: 'mpin' | 'biometric' | 'debit_otp' | 'netbanking';
   }): Promise<PaymentExecutionResult> {
     try {

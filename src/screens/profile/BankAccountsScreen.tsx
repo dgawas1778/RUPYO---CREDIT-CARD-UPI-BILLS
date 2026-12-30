@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { ArrowLeft, Eye, EyeOff, Landmark, Lock, Plus, Trash2 } from 'lucide-react';
+import { AcademicDemoNotice } from '../../components/common/AcademicDemoNotice';
 import { BottomSheet } from '../../components/common/BottomSheet';
 import { PinInput } from '../../components/common/PinInput';
 import { useApp } from '../../context/AppContext';
@@ -173,6 +174,8 @@ export const BankAccountsScreen: React.FC = () => {
           <span>Add</span>
         </button>
       </div>
+
+      <AcademicDemoNotice compact />
 
       {!state.bankVerificationConfigured && (
         <div className="px-3.5 py-3 rounded-[14px] bg-[var(--rupyo-inset)] border border-[var(--rupyo-border)] text-[11.5px] text-[var(--rupyo-muted)] leading-relaxed">

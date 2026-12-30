@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { ArrowLeft, ArrowRight, BadgePercent, Search, ShieldCheck, X } from 'lucide-react';
+import { AcademicDemoNotice } from '../../components/common/AcademicDemoNotice';
 import { AuthorizationSheet, AuthorizedGrantPayload } from '../../components/common/AuthorizationSheet';
 import { BottomSheet } from '../../components/common/BottomSheet';
 import { PaymentResultView } from '../../components/common/PaymentResultView';
@@ -135,6 +136,8 @@ export const MerchantDirectoryScreen: React.FC = () => {
           </p>
         </div>
       </div>
+
+      <AcademicDemoNotice compact />
 
       {/* Search */}
       <div className="relative">

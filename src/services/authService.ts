@@ -17,6 +17,8 @@ export interface OtpVerifyResult {
   remainingAttempts?: number;
   accountExists?: boolean;
   memberFirstName?: string | null;
+  signupTicket?: string;
+  signupTicketExpiresInSeconds?: number;
 }
 
 export interface WebAuthnResult {
@@ -108,6 +110,7 @@ export const authService = {
     confirmMpin: string;
     biometricEnabled: boolean;
     forceLowScore?: boolean;
+    signupTicket: string;
   }): Promise<{ token: string; state: AppState }> {
     const res = await apiFetch<{ token: string; state: AppState }>('/api/auth/signup-complete', {
       method: 'POST',

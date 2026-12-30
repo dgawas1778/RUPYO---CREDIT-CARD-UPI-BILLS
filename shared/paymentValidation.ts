@@ -151,6 +151,72 @@ export function sanitizeUpiAmountInput(nextRaw: string): string {
   return `${whole}.${frac}`;
 }
 
+export interface ConsumerIdentifierValidationResult {
+  valid: boolean;
+  error?: string;
+  normalized?: string;
+}
+
+const CONSUMER_ID_RE = /^[A-Za-z0-9][A-Za-z0-9/_ .-]{3,31}$/;
+
+/**
+ * Validates a bill payment consumer/account identifier.
+ * For Credit Card bill payments, validates that a linked cardId is selected instead.
+ */
+export function validateConsumerIdentifier(
+  category: string,
+  consumerNumber: string | null | undefined,
+  cardId?: string | null
+): ConsumerIdentifierValidationResult {
+  if (category === 'Credit Card') {
+    const cleanCardId = String(cardId || '').trim();
+    if (!cleanCardId) {
+      return { valid: false, error: 'Select a valid linked credit card to pay.' };
+    }
+    return { valid: true, normalized: cleanCardId };
+  }
+
+  const trimmed = String(consumerNumber || '').trim();
+  if (!trimmed) {
+    return { valid: false, error: 'Enter a valid consumer or account identifier.' };
+  }
+  if (trimmed.length < 4 || trimmed.length > 32) {
+    return { valid: false, error: 'Consumer or account identifier must be 4 to 32 characters.' };
+  }
+  if (!CONSUMER_ID_RE.test(trimmed)) {
+    return { valid: false, error: 'Consumer or account identifier contains invalid characters.' };
+  }
+  return { valid: true, normalized: trimmed };
+}
+
+/**
+ * Validates a bill/EMI payment amount using pure string-to-paise integer math.
+ * Supports paise precision (up to 2 decimal places), matching UPI payments.
+ */
+export function validateBillAmountInput(
+  rawInput: string | number | null | undefined,
+  outstandingDue?: number
+): UpiAmountValidationResult {
+  if (outstandingDue !== undefined) {
+    const duePaise = storedRupeesToPaise(outstandingDue);
+    if (duePaise <= 0) {
+      return { valid: false, error: 'No outstanding amount due for this bill.' };
+    }
+    const base = validateUpiAmountInput(rawInput);
+    if (!base.valid || base.amountPaise === undefined) {
+      return base;
+    }
+    if (base.amountPaise > duePaise) {
+      return {
+        valid: false,
+        error: `Amount cannot exceed outstanding due of ${formatPaiseINR(duePaise)}.`,
+      };
+    }
+    return base;
+  }
+  return validateUpiAmountInput(rawInput);
+}
+
 export function maskEmailAddress(email: string): string {
   const clean = email.trim();
   const atIdx = clean.indexOf('@');

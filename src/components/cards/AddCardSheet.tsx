@@ -9,6 +9,7 @@ import {
 import { ISSUER_BRAND_STYLES, NETWORK_BRAND_STYLES } from '../../../shared/financeCatalog';
 import { useApp } from '../../context/AppContext';
 import { cardBankService } from '../../services/cardBankService';
+import { AcademicDemoNotice } from '../common/AcademicDemoNotice';
 import { BottomSheet } from '../common/BottomSheet';
 
 interface AddCardSheetProps {
@@ -107,6 +108,8 @@ export const AddCardSheet: React.FC<AddCardSheetProps> = ({ open, onClose }) => 
             {networkStyle.wordmark}
           </span>
         </div>
+
+        <AcademicDemoNotice compact />
 
         <div className="px-3 py-2.5 rounded-[12px] bg-[var(--rupyo-inset)] border border-[var(--rupyo-border)] flex items-start gap-2 text-[11px] text-[var(--rupyo-muted)]">
           <Info className="w-3.5 h-3.5 text-[var(--rupyo-accent)] shrink-0 mt-0.5" />

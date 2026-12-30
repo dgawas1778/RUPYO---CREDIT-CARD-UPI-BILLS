@@ -73,11 +73,15 @@ import {
   formatPaiseINR,
   paiseToRupeesNumber,
   storedRupeesToPaise,
+  validateBillAmountInput,
+  validateConsumerIdentifier,
   validateUpiAmountInput,
 } from '../shared/paymentValidation.ts';
 import {
+  consumeSignupTicket,
   invalidateEmailOtpsForUser,
   isDemoModeEnabled,
+  issueSignupTicket,
   requestEmailOtpSession,
   requestOtpSession,
   verifyEmailOtpSession,
@@ -426,17 +430,35 @@ export function createApiApp() {
     let existingUser: { id: string; full_name: string } | undefined;
     try {
       const activeDb = req.db || getDb();
-      existingUser = activeDb.prepare(`SELECT id, full_name FROM users WHERE mobile = ?`).get(mobile) as
-        | { id: string; full_name: string }
-        | undefined;
+      existingUser = activeDb
+        .prepare(`SELECT id, full_name FROM users WHERE mobile = ? AND deleted_at IS NULL`)
+        .get(mobile) as { id: string; full_name: string } | undefined;
     } catch {
       existingUser = undefined;
+    }
+
+    let signupTicket: string | undefined;
+    let signupTicketExpiresInSeconds: number | undefined;
+    if (purpose === 'signup') {
+      try {
+        const ticketDb = isRedisConfigured() ? null : req.db || getDb();
+        const issued = await issueSignupTicket(mobile, ticketDb);
+        signupTicket = issued.signupTicket;
+        signupTicketExpiresInSeconds = issued.expiresInSeconds;
+      } catch (err) {
+        res.status(503).json({
+          verified: false,
+          message: err instanceof Error ? err.message : 'Unable to issue verification ticket.',
+        });
+        return;
+      }
     }
 
     res.json({
       ...result,
       accountExists: Boolean(existingUser),
       memberFirstName: existingUser ? existingUser.full_name.split(' ')[0] : null,
+      ...(signupTicket ? { signupTicket, signupTicketExpiresInSeconds } : {}),
     });
   });
 
@@ -464,7 +486,7 @@ export function createApiApp() {
     res.json({ token, state });
   });
 
-  app.post('/api/auth/signup-complete', rateLimit(15, 60_000), (req: AuthedRequest, res) => {
+  app.post('/api/auth/signup-complete', rateLimit(15, 60_000), async (req: AuthedRequest, res) => {
     const db = req.db || getDb();
     const mobile = String(req.body?.mobile || '').replace(/\D/g, '');
     const fullName = String(req.body?.fullName || '').trim();
@@ -474,6 +496,7 @@ export function createApiApp() {
     const confirmMpin = req.body?.confirmMpin !== undefined ? String(req.body.confirmMpin) : '';
     const biometricEnabled = Boolean(req.body?.biometricEnabled);
     const forceLowScore = Boolean(req.body?.forceLowScore);
+    const signupTicket = String(req.body?.signupTicket || '').trim();
 
     if (!/^[6-9]\d{9}$/.test(mobile)) {
       res.status(400).json({ error: 'Valid 10-digit Indian mobile required.' });
@@ -496,63 +519,58 @@ export function createApiApp() {
       return;
     }
 
-    const existing = db.prepare(`SELECT id, email FROM users WHERE mobile = ?`).get(mobile) as
-      | { id: string; email: string }
-      | undefined;
+    const activeExisting = db
+      .prepare(`SELECT id FROM users WHERE mobile = ? AND deleted_at IS NULL`)
+      .get(mobile) as { id: string } | undefined;
+    if (activeExisting) {
+      res.status(409).json({ error: 'Account already exists. Please log in.' });
+      return;
+    }
+
+    const ticketDb = isRedisConfigured() ? null : db;
+    const ticketCheck = await consumeSignupTicket(signupTicket, mobile, ticketDb);
+    if (!ticketCheck.ok) {
+      res.status(403).json({ error: ticketCheck.error || 'Valid OTP verification ticket is required.' });
+      return;
+    }
+
     const isLow = forceLowScore || pan === 'WAITL0712X';
-    const userId = existing ? existing.id : deriveInternalMemberId(mobile);
+    const candidateId = deriveInternalMemberId(mobile);
+    const idCollision = db.prepare(`SELECT id FROM users WHERE id = ?`).get(candidateId) as { id: string } | undefined;
+    const userId = idCollision ? `usr_${crypto.randomUUID()}` : candidateId;
     const profileSeed = generateProfileSeed(userId, mobile);
     const cibilScore = isLow ? DEMO_WAITLIST_SCORE : deriveSeededEligibleScore(profileSeed);
 
-    if (existing) {
-      const emailChanged = existing.email.trim().toLowerCase() !== email.trim().toLowerCase();
-      db.prepare(
-        `UPDATE users SET full_name = ?, email = ?, pan_encrypted = ?, pan_masked = ?,
-         cibil_score = ?, kyc_verified = ?, mpin_hash = ?, mpin_changed_at = ?, biometric_enabled = ?,
-         email_verified = CASE WHEN ? THEN 0 ELSE email_verified END,
-         email_verification_pending = CASE WHEN ? THEN 0 ELSE email_verification_pending END
-         WHERE id = ?`
-      ).run(
-        fullName,
-        email,
-        encryptSensitive(pan),
-        maskPanDisplay(pan),
-        cibilScore,
-        cibilScore >= 750 ? 1 : 0,
-        hashMpin(mpin),
-        Date.now(),
-        biometricEnabled ? 1 : 0,
-        emailChanged ? 1 : 0,
-        emailChanged ? 1 : 0,
-        userId
-      );
-      db.prepare(`UPDATE payment_auth_grants SET used = 1 WHERE user_id = ? AND used = 0`).run(userId);
-    } else {
-      seedPersonalizedUserAccount(db, {
-        userId,
-        mobile,
-        fullName,
-        email,
-        pan,
-        mpin,
-        cibilScore,
-        profileSeed,
-      });
-      db.prepare(`UPDATE users SET biometric_enabled = ? WHERE id = ?`).run(biometricEnabled ? 1 : 0, userId);
-    }
+    seedPersonalizedUserAccount(db, {
+      userId,
+      mobile,
+      fullName,
+      email,
+      pan,
+      mpin,
+      cibilScore,
+      profileSeed,
+    });
+    db.prepare(`UPDATE users SET biometric_enabled = ? WHERE id = ?`).run(biometricEnabled ? 1 : 0, userId);
 
     const token = createAuthSession(db, userId, req);
     const state = buildClientState(db, userId);
     res.json({ token, state });
   });
 
-  // Dedicated instant sign-in helper for the pre-seeded member account (9820451930)
+  // Dedicated instant sign-in helper restricted strictly to the pre-seeded Demo Vault account (9820451930)
   app.post('/api/auth/quick-access', rateLimit(20, 60_000), (req: AuthedRequest, res) => {
+    if (!isDemoModeEnabled()) {
+      res.status(403).json({ error: 'Demo quick access is disabled in production mode.' });
+      return;
+    }
     const db = req.db || getDb();
-    const mobile = String(req.body?.mobile || '9820451930').replace(/\D/g, '');
-    const user = db.prepare(`SELECT id FROM users WHERE mobile = ?`).get(mobile) as { id: string } | undefined;
+    // Always ignore req.body.mobile and restrict quick access exclusively to DEMO_VAULT_MOBILE
+    const user = db
+      .prepare(`SELECT id FROM users WHERE mobile = ? AND deleted_at IS NULL`)
+      .get(DEMO_VAULT_MOBILE) as { id: string } | undefined;
     if (!user) {
-      res.status(404).json({ error: 'Default member account not found' });
+      res.status(404).json({ error: 'Demo account not found' });
       return;
     }
     const token = createAuthSession(db, user.id, req);
@@ -577,12 +595,12 @@ export function createApiApp() {
     const userId = req.userId!;
     const method = String(req.body?.method || 'mpin');
     const purpose = String(req.body?.purpose || 'payment').slice(0, 40);
-    const amountRaw = Number(req.body?.amount || 0);
-    if (!Number.isFinite(amountRaw) || amountRaw <= 0) {
-      res.status(400).json({ error: 'Valid positive transaction amount is required.' });
+    const amountCheck = validateUpiAmountInput(req.body?.amount);
+    if (!amountCheck.valid || amountCheck.amountPaise === undefined) {
+      res.status(400).json({ error: amountCheck.error || 'Valid positive transaction amount is required.' });
       return;
     }
-    const amountPaise = Math.round(amountRaw * 100);
+    const amountPaise = amountCheck.amountPaise;
 
     if (!['mpin', 'biometric', 'debit_otp', 'netbanking'].includes(method)) {
       res.status(400).json({ error: 'Unsupported authorization method.' });
@@ -1656,39 +1674,7 @@ export function createApiApp() {
     const authMethod = req.body?.authMethod ? String(req.body.authMethod) : undefined;
     const authGrantId = req.body?.authGrantId ? String(req.body.authGrantId).trim() : '';
 
-    // Server-side biometric threshold enforcement
-    if (authMethod === 'biometric' && amountPaise > BIOMETRIC_PAYMENT_LIMIT_PAISE) {
-      res.status(403).json({
-        error: `Biometric authorization is available only for payments up to ₹${BIOMETRIC_PAYMENT_LIMIT_RUPEES.toLocaleString('en-IN')}. Please use your 4-digit MPIN.`,
-        code: 'BIOMETRIC_LIMIT_EXCEEDED',
-      });
-      return;
-    }
-
-    if (authGrantId) {
-      const grant = db
-        .prepare(`SELECT id, user_id, method, amount_paise, expires_at, used FROM payment_auth_grants WHERE id = ?`)
-        .get(authGrantId) as
-        | { id: string; user_id: string; method: string; amount_paise: number; expires_at: number; used: number }
-        | undefined;
-      if (!grant || grant.user_id !== userId || grant.used || Date.now() > grant.expires_at) {
-        res.status(403).json({ error: 'Payment authorization expired or invalid. Please re-authorize.' });
-        return;
-      }
-      if (Math.abs(grant.amount_paise - amountPaise) > 1) {
-        res.status(403).json({ error: 'Payment amount does not match the authorized amount.' });
-        return;
-      }
-      if (grant.method === 'biometric' && amountPaise > BIOMETRIC_PAYMENT_LIMIT_PAISE) {
-        res.status(403).json({ error: 'Biometric authorization cannot exceed ₹5,000.' });
-        return;
-      }
-      db.prepare(`UPDATE payment_auth_grants SET used = 1 WHERE id = ?`).run(grant.id);
-    }
-
-    // Outcomes are strictly generated by the centralized server simulation engine (never client-selected)
-    const simulated = generateSimulatedPaymentOutcome();
-
+    // Check idempotency key FIRST so retries return the original result before checking/consuming authGrantId
     if (idempotencyKey) {
       const existing = db
         .prepare(`SELECT response_json FROM idempotency_keys WHERE key = ? AND user_id = ?`)
@@ -1699,7 +1685,57 @@ export function createApiApp() {
       }
     }
 
+    // Server-side biometric threshold enforcement
+    if (authMethod === 'biometric' && amountPaise > BIOMETRIC_PAYMENT_LIMIT_PAISE) {
+      res.status(403).json({
+        error: `Biometric authorization is available only for payments up to ₹${BIOMETRIC_PAYMENT_LIMIT_RUPEES.toLocaleString('en-IN')}. Please use your 4-digit MPIN.`,
+        code: 'BIOMETRIC_LIMIT_EXCEEDED',
+      });
+      return;
+    }
+
+    if (!authGrantId) {
+      res.status(403).json({ error: 'Payment authorization is required. Please authorize this payment to continue.' });
+      return;
+    }
+
+    // Outcomes are strictly generated by the centralized server simulation engine (never client-selected)
+    const simulated = generateSimulatedPaymentOutcome();
+
     const txResult = db.transaction(() => {
+      const grant = db
+        .prepare(`SELECT id, user_id, method, amount_paise, expires_at, used FROM payment_auth_grants WHERE id = ?`)
+        .get(authGrantId) as
+        | { id: string; user_id: string; method: string; amount_paise: number; expires_at: number; used: number }
+        | undefined;
+      if (!grant || grant.user_id !== userId || grant.used || Date.now() > grant.expires_at) {
+        return {
+          httpStatus: 403,
+          payload: { error: 'Payment authorization expired or invalid. Please re-authorize.' },
+        };
+      }
+      if (grant.amount_paise !== amountPaise) {
+        return {
+          httpStatus: 403,
+          payload: { error: 'Payment amount does not match the authorized amount.' },
+        };
+      }
+      if (grant.method === 'biometric' && amountPaise > BIOMETRIC_PAYMENT_LIMIT_PAISE) {
+        return {
+          httpStatus: 403,
+          payload: { error: 'Biometric authorization cannot exceed ₹5,000.' },
+        };
+      }
+      const consumed = db
+        .prepare(`UPDATE payment_auth_grants SET used = 1 WHERE id = ? AND user_id = ? AND used = 0`)
+        .run(grant.id, userId);
+      if (consumed.changes !== 1) {
+        return {
+          httpStatus: 403,
+          payload: { error: 'Payment authorization has already been used. Please re-authorize.' },
+        };
+      }
+
       const bank = db
         .prepare(`SELECT * FROM bank_accounts WHERE id = ? AND user_id = ?`)
         .get(sourceBankId, userId) as
@@ -2024,55 +2060,17 @@ export function createApiApp() {
     const db = req.db || getDb();
     const userId = req.userId!;
     const idempotencyKey = String(req.get('idempotency-key') || req.body?.idempotencyKey || '').trim();
-    const category = String(req.body?.category || '');
+    const category = String(req.body?.category || '').trim();
     const billerName = String(req.body?.billerName || '').trim();
-    const consumerNumber = String(req.body?.consumerNumber || '').trim();
-    const cardId = req.body?.cardId ? String(req.body.cardId) : null;
+    const rawConsumerNumber = String(req.body?.consumerNumber || '').trim();
+    const cardId = req.body?.cardId ? String(req.body.cardId).trim() : null;
     const billId = req.body?.billId ? String(req.body.billId) : null;
     const sourceBankId = String(req.body?.sourceBankId || '');
     const paymentMethod = String(req.body?.paymentMethod || 'UPI');
-    const amount = Math.round(Number(req.body?.amount || 0));
     const authMethod = req.body?.authMethod ? String(req.body.authMethod) : undefined;
     const authGrantId = req.body?.authGrantId ? String(req.body.authGrantId).trim() : '';
 
-    if (!category || !billerName || !Number.isFinite(amount) || amount <= 0) {
-      res.status(400).json({ error: 'Valid biller details and positive payment amount required.' });
-      return;
-    }
-
-    const billAmountPaise = amount * 100;
-    if (authMethod === 'biometric' && billAmountPaise > BIOMETRIC_PAYMENT_LIMIT_PAISE) {
-      res.status(403).json({
-        error: `Biometric authorization is available only for payments up to ₹${BIOMETRIC_PAYMENT_LIMIT_RUPEES.toLocaleString('en-IN')}. Please use your 4-digit MPIN.`,
-        code: 'BIOMETRIC_LIMIT_EXCEEDED',
-      });
-      return;
-    }
-
-    if (authGrantId) {
-      const grant = db
-        .prepare(`SELECT id, user_id, method, amount_paise, expires_at, used FROM payment_auth_grants WHERE id = ?`)
-        .get(authGrantId) as
-        | { id: string; user_id: string; method: string; amount_paise: number; expires_at: number; used: number }
-        | undefined;
-      if (!grant || grant.user_id !== userId || grant.used || Date.now() > grant.expires_at) {
-        res.status(403).json({ error: 'Payment authorization expired or invalid. Please re-authorize.' });
-        return;
-      }
-      if (Math.abs(grant.amount_paise - billAmountPaise) > 100) {
-        res.status(403).json({ error: 'Payment amount does not match the authorized amount.' });
-        return;
-      }
-      if (grant.method === 'biometric' && billAmountPaise > BIOMETRIC_PAYMENT_LIMIT_PAISE) {
-        res.status(403).json({ error: 'Biometric authorization cannot exceed ₹5,000.' });
-        return;
-      }
-      db.prepare(`UPDATE payment_auth_grants SET used = 1 WHERE id = ?`).run(grant.id);
-    }
-
-    // Outcomes are strictly generated by the centralized server simulation engine (never client-selected)
-    const simulated = generateSimulatedPaymentOutcome();
-
+    // Check idempotency key FIRST so retries return the original result before checking/consuming authGrantId
     if (idempotencyKey) {
       const existing = db
         .prepare(`SELECT response_json FROM idempotency_keys WHERE key = ? AND user_id = ?`)
@@ -2083,7 +2081,86 @@ export function createApiApp() {
       }
     }
 
+    const amountCheck = validateBillAmountInput(req.body?.amount);
+    if (!category || !billerName || !amountCheck.valid || amountCheck.amountPaise === undefined || amountCheck.normalizedAmount === undefined) {
+      res.status(400).json({
+        error: amountCheck.error || 'Valid biller details and positive payment amount required.',
+      });
+      return;
+    }
+
+    const consumerCheck = validateConsumerIdentifier(category, rawConsumerNumber, cardId);
+    if (!consumerCheck.valid) {
+      res.status(400).json({ error: consumerCheck.error || 'Valid consumer or account identifier required.' });
+      return;
+    }
+
+    let consumerNumber = rawConsumerNumber;
+    if (category === 'Credit Card' && cardId) {
+      const ownedCard = db
+        .prepare(`SELECT last_four FROM credit_cards WHERE id = ? AND user_id = ?`)
+        .get(cardId, userId) as { last_four: string } | undefined;
+      if (!ownedCard) {
+        res.status(404).json({ error: 'Selected linked credit card not found.' });
+        return;
+      }
+      consumerNumber = `•••• ${ownedCard.last_four}`;
+    }
+
+    const billAmountPaise = amountCheck.amountPaise;
+    const amount = amountCheck.normalizedAmount;
+    const formattedBillAmount = amountCheck.formatted || formatPaiseINR(billAmountPaise);
+
+    if (authMethod === 'biometric' && billAmountPaise > BIOMETRIC_PAYMENT_LIMIT_PAISE) {
+      res.status(403).json({
+        error: `Biometric authorization is available only for payments up to ₹${BIOMETRIC_PAYMENT_LIMIT_RUPEES.toLocaleString('en-IN')}. Please use your 4-digit MPIN.`,
+        code: 'BIOMETRIC_LIMIT_EXCEEDED',
+      });
+      return;
+    }
+
+    if (!authGrantId) {
+      res.status(403).json({ error: 'Payment authorization is required. Please authorize this payment to continue.' });
+      return;
+    }
+
+    // Outcomes are strictly generated by the centralized server simulation engine (never client-selected)
+    const simulated = generateSimulatedPaymentOutcome();
+
     const txResult = db.transaction(() => {
+      const grant = db
+        .prepare(`SELECT id, user_id, method, amount_paise, expires_at, used FROM payment_auth_grants WHERE id = ?`)
+        .get(authGrantId) as
+        | { id: string; user_id: string; method: string; amount_paise: number; expires_at: number; used: number }
+        | undefined;
+      if (!grant || grant.user_id !== userId || grant.used || Date.now() > grant.expires_at) {
+        return {
+          httpStatus: 403,
+          payload: { error: 'Payment authorization expired or invalid. Please re-authorize.' },
+        };
+      }
+      if (grant.amount_paise !== billAmountPaise) {
+        return {
+          httpStatus: 403,
+          payload: { error: 'Payment amount does not match the authorized amount.' },
+        };
+      }
+      if (grant.method === 'biometric' && billAmountPaise > BIOMETRIC_PAYMENT_LIMIT_PAISE) {
+        return {
+          httpStatus: 403,
+          payload: { error: 'Biometric authorization cannot exceed ₹5,000.' },
+        };
+      }
+      const consumed = db
+        .prepare(`UPDATE payment_auth_grants SET used = 1 WHERE id = ? AND user_id = ? AND used = 0`)
+        .run(grant.id, userId);
+      if (consumed.changes !== 1) {
+        return {
+          httpStatus: 403,
+          payload: { error: 'Payment authorization has already been used. Please re-authorize.' },
+        };
+      }
+
       const bank = sourceBankId
         ? (db.prepare(`SELECT * FROM bank_accounts WHERE id = ? AND user_id = ?`).get(sourceBankId, userId) as
             | {
@@ -2114,7 +2191,10 @@ export function createApiApp() {
         return { httpStatus: 404, payload: { error: 'Source bank account not found.' } };
       }
 
-      const available = Math.max(0, bank.ledger_balance - bank.pending_debits - bank.applicable_holds);
+      const ledgerPaise = storedRupeesToPaise(bank.ledger_balance);
+      const pendingPaise = storedRupeesToPaise(bank.pending_debits);
+      const holdsPaise = storedRupeesToPaise(bank.applicable_holds);
+      const availablePaise = Math.max(0, ledgerPaise - pendingPaise - holdsPaise);
       const now = Date.now();
       const refId = `BBPS${Math.floor(100000000 + Math.random() * 900000000)}`;
       const tsLabel = `Today, ${new Date(now).toLocaleTimeString('en-IN', {
@@ -2126,8 +2206,8 @@ export function createApiApp() {
       const sourceLabel = `${paymentMethod} · ${bank.bank_name} ${bank.masked_account}`;
       const kind = category === 'Credit Card' ? 'Card Bill' : category === 'Loans' ? 'Loan EMI' : 'Utility Bill';
 
-      if (amount > available) {
-        const reason = `Insufficient available balance (₹${available.toLocaleString('en-IN')} available in ${bank.bank_name}).`;
+      if (billAmountPaise > availablePaise) {
+        const reason = `Insufficient available balance (${formatPaiseINR(availablePaise)} available for ${formattedBillAmount} in ${bank.bank_name}).`;
         db.prepare(
           `INSERT INTO transactions (
             id, user_id, title, subtitle, kind, category, amount, direction, status,
@@ -2151,19 +2231,25 @@ export function createApiApp() {
           reason,
           idempotencyKey || null
         );
-        return {
-          httpStatus: 400,
-          payload: {
-            transactionId: txnId,
-            status: 'Failed',
-            amount,
-            referenceId: refId,
-            timestamp: tsLabel,
-            cashbackEarned: 0,
-            coinsEarned: 0,
-            message: reason,
-          },
+        const payload = {
+          transactionId: txnId,
+          status: 'Failed',
+          amount,
+          referenceId: refId,
+          timestamp: tsLabel,
+          cashbackEarned: 0,
+          coinsEarned: 0,
+          message: reason,
         };
+        if (idempotencyKey) {
+          db.prepare(`INSERT INTO idempotency_keys (key, user_id, response_json, created_at) VALUES (?, ?, ?, ?)`).run(
+            idempotencyKey,
+            userId,
+            JSON.stringify(payload),
+            now
+          );
+        }
+        return { httpStatus: 400, payload };
       }
 
       if (simulated.outcome === 'Failed') {
@@ -2215,7 +2301,8 @@ export function createApiApp() {
 
       if (simulated.outcome === 'Pending') {
         const reason = simulated.reason;
-        db.prepare(`UPDATE bank_accounts SET pending_debits = pending_debits + ? WHERE id = ?`).run(amount, bank.id);
+        const nextPendingRupees = paiseToRupeesNumber(pendingPaise + billAmountPaise);
+        db.prepare(`UPDATE bank_accounts SET pending_debits = ? WHERE id = ?`).run(nextPendingRupees, bank.id);
         db.prepare(
           `INSERT INTO transactions (
             id, user_id, title, subtitle, kind, category, amount, direction, status,
@@ -2276,18 +2363,19 @@ export function createApiApp() {
       });
       const coinsEarned = coinResult.coinsAwarded;
 
-      db.prepare(`UPDATE bank_accounts SET ledger_balance = ledger_balance - ? WHERE id = ?`).run(amount, bank.id);
+      const nextLedgerRupees = paiseToRupeesNumber(ledgerPaise - billAmountPaise);
+      db.prepare(`UPDATE bank_accounts SET ledger_balance = ? WHERE id = ?`).run(nextLedgerRupees, bank.id);
 
       if (cardId) {
         const card = db
           .prepare(`SELECT current_due, min_due FROM credit_cards WHERE id = ? AND user_id = ?`)
           .get(cardId, userId) as { current_due: number; min_due: number } | undefined;
         if (card) {
-          const nextDue = Math.max(0, card.current_due - amount);
-          const nextMin = nextDue === 0 ? 0 : Math.min(card.min_due, nextDue);
+          const nextDuePaise = Math.max(0, storedRupeesToPaise(card.current_due) - billAmountPaise);
+          const nextMinPaise = nextDuePaise === 0 ? 0 : Math.min(storedRupeesToPaise(card.min_due), nextDuePaise);
           db.prepare(`UPDATE credit_cards SET current_due = ?, min_due = ? WHERE id = ? AND user_id = ?`).run(
-            nextDue,
-            nextMin,
+            paiseToRupeesNumber(nextDuePaise),
+            paiseToRupeesNumber(nextMinPaise),
             cardId,
             userId
           );
@@ -2299,11 +2387,11 @@ export function createApiApp() {
           .prepare(`SELECT bill_amount FROM utility_bills WHERE id = ? AND user_id = ?`)
           .get(billId, userId) as { bill_amount: number } | undefined;
         if (billRow) {
-          const rem = Math.max(0, billRow.bill_amount - amount);
+          const remPaise = Math.max(0, storedRupeesToPaise(billRow.bill_amount) - billAmountPaise);
           db.prepare(`UPDATE utility_bills SET bill_amount = ?, status = ?, paid_at = ? WHERE id = ? AND user_id = ?`).run(
-            rem === 0 ? billRow.bill_amount : rem,
-            rem === 0 ? 'PAID' : 'UNPAID',
-            rem === 0 ? now : null,
+            remPaise === 0 ? billRow.bill_amount : paiseToRupeesNumber(remPaise),
+            remPaise === 0 ? 'PAID' : 'UNPAID',
+            remPaise === 0 ? now : null,
             billId,
             userId
           );
@@ -2476,10 +2564,12 @@ export function createApiApp() {
           .prepare(`SELECT current_due, min_due FROM credit_cards WHERE id = ? AND user_id = ?`)
           .get(txn.card_id, userId) as { current_due: number; min_due: number } | undefined;
         if (card) {
-          const nextDue = Math.max(0, card.current_due - txn.amount);
+          const txnPaise = storedRupeesToPaise(txn.amount);
+          const nextDuePaise = Math.max(0, storedRupeesToPaise(card.current_due) - txnPaise);
+          const nextMinPaise = nextDuePaise === 0 ? 0 : Math.min(storedRupeesToPaise(card.min_due), nextDuePaise);
           db.prepare(`UPDATE credit_cards SET current_due = ?, min_due = ? WHERE id = ?`).run(
-            nextDue,
-            nextDue === 0 ? 0 : Math.min(card.min_due, nextDue),
+            paiseToRupeesNumber(nextDuePaise),
+            paiseToRupeesNumber(nextMinPaise),
             txn.card_id
           );
         }
@@ -2619,9 +2709,17 @@ export function createApiApp() {
   app.post('/api/bills/fetch', authMiddleware, (req: AuthedRequest, res) => {
     const db = req.db || getDb();
     const userId = req.userId!;
-    const category = String(req.body?.category || '');
+    const category = String(req.body?.category || '').trim();
     const billerName = String(req.body?.billerName || '').trim();
     const consumerNumber = String(req.body?.consumerNumber || '').trim();
+
+    if (category !== 'Credit Card') {
+      const consumerCheck = validateConsumerIdentifier(category, consumerNumber);
+      if (!consumerCheck.valid) {
+        res.status(400).json({ error: consumerCheck.error || 'Enter a valid consumer or account identifier.' });
+        return;
+      }
+    }
 
     const matched = db
       .prepare(

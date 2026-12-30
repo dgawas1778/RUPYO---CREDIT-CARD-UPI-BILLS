@@ -7,3 +7,4 @@ coverage/
 .env*
 !.env.example
 .rupyo_data/
+.rupyo_backups/

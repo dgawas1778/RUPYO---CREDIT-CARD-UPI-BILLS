@@ -5,6 +5,7 @@ import { formatCardNumberInput } from '../../../shared/cardCatalog';
 import { useApp } from '../../context/AppContext';
 import { authService } from '../../services/authService';
 import { formatINR } from '../../utils/formatters';
+import { AcademicDemoNotice } from './AcademicDemoNotice';
 import { BottomSheet } from './BottomSheet';
 import { PinInput } from './PinInput';
 
@@ -238,6 +239,8 @@ export const AuthorizationSheet: React.FC<AuthorizationSheetProps> = ({
             <span>{paymentMethod === 'NetBanking' ? 'Net Banking' : paymentMethod}</span>
           </div>
         </div>
+
+        <AcademicDemoNotice compact />
 
         {/* Distinct UI 1: UPI */}
         {paymentMethod === 'UPI' && (

@@ -16,6 +16,7 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
+import { AcademicDemoNotice } from '../../components/common/AcademicDemoNotice';
 import { MpinFlowSheet } from '../../components/common/MpinFlowSheet';
 import { PinInput } from '../../components/common/PinInput';
 import { SkeletonBlock } from '../../components/common/SkeletonLoader';
@@ -97,6 +98,8 @@ export const OnboardingFlow: React.FC = () => {
 
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [signupTicket, setSignupTicket] = useState('');
+  const inFlightRef = useRef(false);
 
   useEffect(() => {
     void authService.isPlatformBiometricSupported().then(setBiometricSupported);
@@ -129,67 +132,88 @@ export const OnboardingFlow: React.FC = () => {
   const isEmailValid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
 
   const handleSendOtp = async () => {
+    if (inFlightRef.current) return;
     if (!isMobileValid) {
       setErrorMsg('Enter a valid 10-digit Indian mobile number starting with 6–9.');
       return;
     }
+    inFlightRef.current = true;
     setLoading(true);
     setErrorMsg('');
-    const purpose = authMode === 'signin' ? 'login' : 'signup';
-    const res = await authService.sendOtp(mobile, purpose);
-    setLoading(false);
-    if (!res.success || !res.otpSessionId) {
-      if (res.resendAfterSeconds > 0) {
-        setResendTimer(res.resendAfterSeconds);
+    try {
+      const purpose = authMode === 'signin' ? 'login' : 'signup';
+      const res = await authService.sendOtp(mobile, purpose);
+      if (!res.success || !res.otpSessionId) {
+        if (res.resendAfterSeconds > 0) {
+          setResendTimer(res.resendAfterSeconds);
+        }
+        setErrorMsg(res.message);
+        return;
       }
-      setErrorMsg(res.message);
-      return;
+      setOtpSessionId(res.otpSessionId);
+      setSignupTicket('');
+      setDevOtpHint(res.devOtp || null);
+      setOtpAuthMode(res.authMode);
+      setOtp('');
+      updateUserProfile({ mobile });
+      setOtpStage(true);
+      setResendTimer(res.resendAfterSeconds || 60);
+      showToast(
+        res.authMode === 'development'
+          ? 'Development verification OTP generated (valid for 5 minutes)'
+          : res.message,
+        'emerald'
+      );
+    } finally {
+      inFlightRef.current = false;
+      setLoading(false);
     }
-    setOtpSessionId(res.otpSessionId);
-    setDevOtpHint(res.devOtp || null);
-    setOtpAuthMode(res.authMode);
-    setOtp('');
-    updateUserProfile({ mobile });
-    setOtpStage(true);
-    setResendTimer(res.resendAfterSeconds || 60);
-    showToast(
-      res.authMode === 'development'
-        ? 'Development verification OTP generated (valid for 5 minutes)'
-        : res.message,
-      'emerald'
-    );
   };
 
   const handleVerifyOtp = async () => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
     setLoading(true);
     setErrorMsg('');
-    const purpose = authMode === 'signin' ? 'login' : 'signup';
-    const res = await authService.verifyOtp({
-      otpSessionId,
-      mobile,
-      purpose,
-      otp,
-    });
-    setLoading(false);
-    if (!res.verified) {
-      setErrorMsg(res.message);
-      return;
-    }
-
-    if (authMode === 'signin') {
-      if (!res.accountExists) {
-        setErrorMsg('No existing account matches this mobile. Switched to Member Registration.');
-        setAuthMode('signup');
-        setOnboardingStep('SCR-03B');
+    try {
+      const purpose = authMode === 'signin' ? 'login' : 'signup';
+      const res = await authService.verifyOtp({
+        otpSessionId,
+        mobile,
+        purpose,
+        otp,
+      });
+      if (!res.verified) {
+        setErrorMsg(res.message);
         return;
       }
-      setSigninMpinStage(true);
-    } else {
-      setOnboardingStep('SCR-03B');
+
+      if (authMode === 'signin') {
+        if (!res.accountExists) {
+          setErrorMsg('No existing account matches this mobile. Switched to Member Registration.');
+          setAuthMode('signup');
+          setSignupTicket(res.signupTicket || '');
+          setOnboardingStep('SCR-03B');
+          return;
+        }
+        setSigninMpinStage(true);
+      } else {
+        if (!res.signupTicket) {
+          setErrorMsg('Verification ticket could not be issued. Please request a fresh OTP.');
+          return;
+        }
+        setSignupTicket(res.signupTicket);
+        setOnboardingStep('SCR-03B');
+      }
+    } finally {
+      inFlightRef.current = false;
+      setLoading(false);
     }
   };
 
   const handleVerifySigninMpin = async () => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
     setLoading(true);
     setErrorMsg('');
     try {
@@ -199,6 +223,7 @@ export const OnboardingFlow: React.FC = () => {
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Incorrect MPIN.');
     } finally {
+      inFlightRef.current = false;
       setLoading(false);
     }
   };
@@ -288,18 +313,22 @@ export const OnboardingFlow: React.FC = () => {
   };
 
   const finalizeRegistration = async (lowScoreMode = false, openBuilderAfter = false) => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
     setLoading(true);
     setErrorMsg('');
     try {
       if (!/^\d{4}$/.test(newMpin) || newMpin !== confirmMpin) {
         setErrorMsg('Please set and confirm a valid 4-digit MPIN.');
-        setLoading(false);
         return;
       }
       const normalizedPan = pan.trim().toUpperCase();
       if (!/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(normalizedPan)) {
         setErrorMsg('Enter a valid 10-character PAN.');
-        setLoading(false);
+        return;
+      }
+      if (!signupTicket) {
+        setErrorMsg('Please verify your mobile number via OTP again before completing registration.');
         return;
       }
 
@@ -312,7 +341,9 @@ export const OnboardingFlow: React.FC = () => {
         confirmMpin,
         biometricEnabled,
         forceLowScore: lowScoreMode || forceLowScore,
+        signupTicket,
       });
+      setSignupTicket('');
       applyAuthenticatedSession(res.token, res.state);
       if (openBuilderAfter) {
         openRoute({ view: 'credit-builder' }, 'home');
@@ -334,6 +365,7 @@ export const OnboardingFlow: React.FC = () => {
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Registration failed.');
     } finally {
+      inFlightRef.current = false;
       setLoading(false);
     }
   };
@@ -648,6 +680,7 @@ export const OnboardingFlow: React.FC = () => {
                 <span>Credit Builder</span>
               </button>
             </div>
+            <AcademicDemoNotice compact className="mt-2 border-[#D6C28A]/25 bg-[#D6C28A]/[0.07] text-[#C8C3B9]" />
           </motion.div>
         </motion.div>
       </AnimatePresence>
@@ -859,6 +892,7 @@ export const OnboardingFlow: React.FC = () => {
               />
             </div>
             {errorMsg && <p className="text-xs text-[var(--rupyo-crimson)] pt-1">{errorMsg}</p>}
+            <AcademicDemoNotice compact className="mt-3" />
           </div>
         </div>
 
@@ -922,6 +956,7 @@ export const OnboardingFlow: React.FC = () => {
               />
             </div>
             {errorMsg && <p className="text-xs text-[var(--rupyo-crimson)]">{errorMsg}</p>}
+            <AcademicDemoNotice compact />
           </div>
         </div>
 
@@ -1076,6 +1111,8 @@ export const OnboardingFlow: React.FC = () => {
             'We run a soft inquiry that does not affect your score.',
             'SCR-04'
           )}
+
+          <AcademicDemoNotice compact />
 
           <div className="space-y-2">
             <div className="flex items-center justify-between">
