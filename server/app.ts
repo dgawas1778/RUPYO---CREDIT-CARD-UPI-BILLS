@@ -17,12 +17,14 @@ import {
   deriveInternalMemberId,
 } from '../shared/demoScore.ts';
 import {
+  acquireServerlessWriteLock,
   DEMO_VAULT_MOBILE,
   ensureDemoVaultFresh,
   ensureServerlessDbReady,
   flushServerlessDbSnapshot,
   getDb,
   PersistentStorageConfigError,
+  releaseServerlessWriteLock,
   resetDemoVaultAccount,
   seedPersonalizedUserAccount,
   seedUserAccount,
@@ -93,7 +95,12 @@ import {
   generateSimulatedPaymentOutcome,
   resolvePendingSimulationOutcome,
 } from './paymentSimulation.ts';
-import { isRedisConfigured, isServerlessRuntime, redisCommand } from './redisClient.ts';
+import {
+  isProductionOrServerlessRuntime,
+  isRedisConfigured,
+  isServerlessRuntime,
+  redisCommand,
+} from './redisClient.ts';
 import { generateRyoAiResponse } from './ryoAiService.ts';
 import { buildClientState } from './stateSerializer.ts';
 import { validateDemoCardSubmission } from '../shared/cardCatalog.ts';
@@ -221,7 +228,7 @@ function rateLimit(maxRequests: number, windowMs: number) {
     const bucketKey = `${clientIp}:${routeKey}`;
 
     if (!isRedisConfigured()) {
-      if (isServerlessRuntime()) {
+      if (isProductionOrServerlessRuntime()) {
         res.status(503).json({
           error: 'Security rate-limiting service is not configured for this deployment. Please try again later.',
           code: 'RATE_LIMIT_UNAVAILABLE',
@@ -252,8 +259,8 @@ function rateLimit(maxRequests: number, windowMs: number) {
         next();
       })
       .catch((err) => {
-        if (isServerlessRuntime()) {
-          console.error('[RUPYO RL] Serverless Redis rate limiter unavailable — failing closed:', err instanceof Error ? err.message : err);
+        if (isProductionOrServerlessRuntime()) {
+          console.error('[RUPYO RL] Production Redis rate limiter unavailable — failing closed:', err instanceof Error ? err.message : err);
           if (!res.headersSent) {
             res.status(503).json({
               error: 'Security rate-limiting service is temporarily unavailable. Please try again shortly.',
@@ -262,7 +269,7 @@ function rateLimit(maxRequests: number, windowMs: number) {
           }
           return;
         }
-        console.warn('[RUPYO RL] Redis rate limiter unavailable in local mode, using per-instance fallback:', err instanceof Error ? err.message : err);
+        console.warn('[RUPYO RL] Redis rate limiter unavailable in local dev mode, using per-instance fallback:', err instanceof Error ? err.message : err);
         const local = checkMemoryRateLimit(bucketKey, maxRequests, windowMs);
         if (!local.allowed) {
           res.setHeader('Retry-After', String(local.retryAfterSec));
@@ -399,22 +406,83 @@ export function createApiApp() {
         // leave for express.json error handling if needed
       }
     }
-    if (anyReq.body !== undefined && typeof anyReq.body === 'object') {
+    if (anyReq.body !== undefined && anyReq.body !== null && typeof anyReq.body === 'object' && !Buffer.isBuffer(anyReq.body)) {
       anyReq._body = true;
     }
     next();
   });
   app.use(express.json({ limit: '4mb' }));
 
-  // Hydrate SQLite from Redis snapshot when running in serverless mode, and flush mutations back before responding
+  // In-process async mutex queue to serialize mutating SQLite requests on a warm serverless instance
+  let mutationChain: Promise<void> = Promise.resolve();
+  const acquireLocalMutex = async (): Promise<() => void> => {
+    let release!: () => void;
+    const prev = mutationChain;
+    mutationChain = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await prev;
+    return release;
+  };
+
+  // Hydrate SQLite from Redis snapshot when running in serverless mode, serialize writes with Redis lock + CAS flush
   app.use('/api', async (req: AuthedRequest, res: Response, next: NextFunction) => {
     const skipDbHydration =
       req.path === '/health' || (req.path === '/auth/otp/send' && isRedisConfigured());
+    const isMutation =
+      !skipDbHydration && req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS';
 
     if (!skipDbHydration) {
+      let releaseMutex: (() => void) | null = null;
+      let lockToken: string | null = null;
+      let cleanupDone = false;
+
+      const releaseResources = async () => {
+        if (cleanupDone) return;
+        cleanupDone = true;
+        try {
+          if (lockToken) {
+            const t = lockToken;
+            lockToken = null;
+            await releaseServerlessWriteLock(t);
+          }
+        } finally {
+          if (releaseMutex) {
+            const r = releaseMutex;
+            releaseMutex = null;
+            r();
+          }
+        }
+      };
+
+      if (IS_SERVERLESS && isRedisConfigured() && isMutation) {
+        releaseMutex = await acquireLocalMutex();
+        try {
+          lockToken = await acquireServerlessWriteLock();
+          if (!lockToken) {
+            await releaseResources();
+            res.setHeader('Retry-After', '1');
+            res.status(503).json({
+              error: 'Another update is currently being saved. Please retry in a moment.',
+              code: 'CONCURRENT_WRITE_BUSY',
+            });
+            return;
+          }
+        } catch (err) {
+          console.error('[RUPYO API] Failed to acquire distributed write lock:', err);
+          await releaseResources();
+          res.status(503).json({
+            error: 'Durable storage lock service is temporarily unavailable. Please try again shortly.',
+            code: 'PERSISTENCE_UNAVAILABLE',
+          });
+          return;
+        }
+      }
+
       try {
         req.db = IS_SERVERLESS ? await ensureServerlessDbReady() : getDb();
       } catch (err) {
+        await releaseResources();
         if (err instanceof PersistentStorageConfigError) {
           console.error('[RUPYO API] Persistent storage unavailable:', err.message);
           res.status(503).json({ error: err.message, code: err.code });
@@ -425,31 +493,51 @@ export function createApiApp() {
         return;
       }
 
-      if (IS_SERVERLESS && isRedisConfigured() && req.method !== 'GET' && req.method !== 'HEAD') {
+      if (IS_SERVERLESS && isRedisConfigured() && isMutation) {
+        let flushedOnce = false;
         const origJson = res.json.bind(res);
+        res.once('finish', () => {
+          void releaseResources();
+        });
+        res.once('close', () => {
+          void releaseResources();
+        });
+
         res.json = ((body?: unknown) => {
+          if (res.headersSent) {
+            void releaseResources();
+            return res;
+          }
+          if (flushedOnce) {
+            origJson(body);
+            return res;
+          }
+          flushedOnce = true;
+
           flushServerlessDbSnapshot()
-            .then((flushed) => {
+            .then(async (flushResult) => {
+              await releaseResources();
               if (res.headersSent) return;
-              if (!flushed && res.statusCode < 400) {
+              if (!flushResult.ok && res.statusCode < 400) {
+                res.setHeader('Retry-After', '1');
                 res.status(503);
                 origJson({
-                  error:
-                    'Could not save this change to durable storage due to a concurrent update or temporary outage. Please refresh and retry.',
-                  code: 'PERSISTENCE_CONFLICT',
+                  error: flushResult.message,
+                  code: flushResult.reason === 'conflict' ? 'PERSISTENCE_CONFLICT' : 'PERSISTENCE_UNAVAILABLE',
                 });
                 return;
               }
               origJson(body);
             })
-            .catch(() => {
+            .catch(async () => {
+              await releaseResources();
               if (res.headersSent) return;
               if (res.statusCode < 400) {
+                res.setHeader('Retry-After', '1');
                 res.status(503);
                 origJson({
-                  error:
-                    'Could not save this change to durable storage due to a temporary outage. Please refresh and retry.',
-                  code: 'PERSISTENCE_CONFLICT',
+                  error: 'Could not save this change to durable storage due to a temporary outage. Please refresh and retry.',
+                  code: 'PERSISTENCE_UNAVAILABLE',
                 });
                 return;
               }
@@ -1989,6 +2077,9 @@ export function createApiApp() {
           cashbackEarned: 0,
           coinsEarned: 0,
           statusReason: reason,
+          simulated: true,
+          demoTransaction: true,
+          demoLabel: 'Demo transaction — simulated settlement, no real money moved.',
           message: reason,
         };
         if (idempotencyKey) {
@@ -2062,6 +2153,9 @@ export function createApiApp() {
           coinsEarned: 0,
           statusReason: reason,
           settleAfter: simulated.settleAfter,
+          simulated: true,
+          demoTransaction: true,
+          demoLabel: 'Demo transaction — simulated settlement, no real money moved.',
           message: reason,
         };
         if (idempotencyKey) {
@@ -2179,6 +2273,9 @@ export function createApiApp() {
         coinsEarned: upiCoinsEarned,
         rewardNote: coinResult?.cappedReason,
         statusReason: simulated.reason,
+        simulated: true,
+        demoTransaction: true,
+        demoLabel: 'Demo transaction — simulated settlement, no real money moved.',
         message:
           cashbackAmt > 0 && upiCoinsEarned > 0
             ? `${simulated.reason} ₹${cashbackAmt} cashback & ${upiCoinsEarned} Coins credited.`
@@ -2479,6 +2576,9 @@ export function createApiApp() {
           cashbackEarned: 0,
           coinsEarned: 0,
           statusReason: reason,
+          simulated: true,
+          demoTransaction: true,
+          demoLabel: 'Demo transaction — simulated settlement, no real money moved.',
           message: reason,
         };
         if (idempotencyKey) {
@@ -2530,6 +2630,9 @@ export function createApiApp() {
           coinsEarned: 0,
           statusReason: reason,
           settleAfter: simulated.settleAfter,
+          simulated: true,
+          demoTransaction: true,
+          demoLabel: 'Demo transaction — simulated settlement, no real money moved.',
           message: reason,
         };
         if (idempotencyKey) {
@@ -2651,6 +2754,9 @@ export function createApiApp() {
         coinsEarned,
         rewardNote: coinResult.cappedReason,
         statusReason: simulated.reason,
+        simulated: true,
+        demoTransaction: true,
+        demoLabel: 'Demo transaction — simulated settlement, no real money moved.',
         message:
           cashbackAmt > 0 && coinsEarned > 0
             ? `${simulated.reason} +₹${cashbackAmt} cashback & ${coinsEarned.toLocaleString('en-IN')} Coins credited.`
@@ -2853,6 +2959,9 @@ export function createApiApp() {
         reason: txn.failure_reason || (txn.status === 'Success' ? 'Payment confirmation received.' : ''),
         cashbackEarned: txn.cashback_earned || 0,
         coinsEarned: txn.coins_earned || 0,
+        simulated: true,
+        demoTransaction: true,
+        demoLabel: 'Demo transaction — simulated settlement, no real money moved.',
         state: buildClientState(db, userId),
       });
       return;
@@ -2867,6 +2976,9 @@ export function createApiApp() {
         status: 'Pending',
         reason: txn.failure_reason || 'Transaction awaiting confirmation.',
         retryAfterSeconds: waitSeconds,
+        simulated: true,
+        demoTransaction: true,
+        demoLabel: 'Demo transaction — simulated settlement, no real money moved.',
         state: buildClientState(db, userId),
       });
       return;
@@ -2878,7 +2990,13 @@ export function createApiApp() {
       res.status(400).json({ error: finalized.error });
       return;
     }
-    res.json({ ...finalized, state: buildClientState(db, userId) });
+    res.json({
+      ...finalized,
+      simulated: true,
+      demoTransaction: true,
+      demoLabel: 'Demo transaction — simulated settlement, no real money moved.',
+      state: buildClientState(db, userId),
+    });
   });
 
   // Fetch / lookup BBPS bill details dynamically
@@ -4456,6 +4574,23 @@ export function createApiApp() {
   app.get('/api/readiness', authMiddleware, (req: AuthedRequest, res) => {
     const db = req.db || getDb();
     res.json(computeDuesReadiness(db, req.userId!));
+  });
+
+  // Explicit JSON 404 for unknown /api/* paths so Express never falls through to SPA index.html
+  app.all('/api/*', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
+  });
+
+  // JSON error handler for malformed JSON payloads and unexpected route errors
+  app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    if (res.headersSent) return;
+    const anyErr = err as { status?: number; type?: string };
+    if (anyErr?.type === 'entity.parse.failed' || (err instanceof SyntaxError && anyErr?.status === 400)) {
+      res.status(400).json({ error: 'Invalid JSON request body.' });
+      return;
+    }
+    console.error('[RUPYO API] Unhandled error:', err);
+    res.status(500).json({ error: 'Internal server error.' });
   });
 
   return app;

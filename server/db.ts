@@ -91,9 +91,9 @@ export async function ensureServerlessDbReady(): Promise<Database.Database> {
     dbInstance = fresh;
     loadedSnapshotVersion = '';
     const persisted = await flushServerlessDbSnapshot();
-    if (!persisted) {
+    if (!persisted.ok) {
       throw new PersistentStorageConfigError(
-        'Unable to initialize persistent Redis snapshot storage for serverless deployment.'
+        `Unable to initialize persistent Redis snapshot storage for serverless deployment (${persisted.message}).`
       );
     }
     return dbInstance;
@@ -108,9 +108,60 @@ export async function ensureServerlessDbReady(): Promise<Database.Database> {
   }
 }
 
-export async function flushServerlessDbSnapshot(): Promise<boolean> {
+const REDIS_DB_LOCK_KEY = 'rupyo:sqlite:lock';
+const REDIS_DB_LOCK_TTL_MS = 15_000;
+const RELEASE_LOCK_LUA = `
+  if redis.call('GET', KEYS[1]) == ARGV[1] then
+    return redis.call('DEL', KEYS[1])
+  end
+  return 0
+`;
+
+export function discardInMemoryServerlessDb(): void {
+  // Never synchronously close a prior handle while callers might still hold references; GC reclaims it.
+  dbInstance = null;
+  loadedSnapshotVersion = '';
+}
+
+export async function acquireServerlessWriteLock(timeoutMs = 3_500): Promise<string | null> {
+  if (!IS_SERVERLESS || !isRedisConfigured()) {
+    return null;
+  }
+  const token = `${Date.now()}-${crypto.randomBytes(12).toString('hex')}`;
+  const deadline = Date.now() + timeoutMs;
+
+  while (Date.now() < deadline) {
+    const acquired = await redisCommand<string | null>([
+      'SET',
+      REDIS_DB_LOCK_KEY,
+      token,
+      'NX',
+      'PX',
+      REDIS_DB_LOCK_TTL_MS,
+    ]);
+    if (acquired === 'OK') {
+      return token;
+    }
+    const waitMs = 40 + crypto.randomInt(0, 60);
+    await new Promise((resolve) => setTimeout(resolve, waitMs));
+  }
+  return null;
+}
+
+export async function releaseServerlessWriteLock(token: string | null): Promise<void> {
+  if (!token || !isRedisConfigured()) return;
+  try {
+    await redisCommand<number>(['EVAL', RELEASE_LOCK_LUA, 1, REDIS_DB_LOCK_KEY, token]);
+  } catch (err) {
+    console.warn('[RUPYO DB] Failed to release distributed write lock (TTL will expire):', err instanceof Error ? err.message : err);
+  }
+}
+
+export async function flushServerlessDbSnapshot(): Promise<
+  { ok: true; version: string } | { ok: false; reason: 'conflict' | 'error'; message: string }
+> {
   if (!IS_SERVERLESS || !isRedisConfigured() || !dbInstance) {
-    return true;
+    return { ok: true, version: loadedSnapshotVersion };
   }
   const casScript = `
     local cur = redis.call('GET', KEYS[1])
@@ -123,6 +174,7 @@ export async function flushServerlessDbSnapshot(): Promise<boolean> {
   `;
   const rawBuf = dbInstance.serialize();
   const compressedB64 = zlib.gzipSync(rawBuf).toString('base64');
+  const expectedVersion = loadedSnapshotVersion;
   const nextVersion = `${Date.now()}-${crypto.randomBytes(6).toString('hex')}`;
 
   for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -133,26 +185,43 @@ export async function flushServerlessDbSnapshot(): Promise<boolean> {
         2,
         REDIS_DB_VERSION_KEY,
         REDIS_DB_SNAPSHOT_KEY,
-        loadedSnapshotVersion,
+        expectedVersion,
         compressedB64,
         nextVersion,
       ]);
       if (written === 1) {
         loadedSnapshotVersion = nextVersion;
-        return true;
+        return { ok: true, version: nextVersion };
       }
-      console.warn('[RUPYO DB] Snapshot flush skipped due to concurrent version update; next request will re-hydrate.');
-      return false;
+      // Never retry a CAS conflict with stale SQLite bytes — discard dirty in-memory handle so next request re-hydrates cleanly.
+      console.warn('[RUPYO DB] Snapshot flush rejected due to concurrent version conflict; discarding stale handle.');
+      discardInMemoryServerlessDb();
+      return {
+        ok: false,
+        reason: 'conflict',
+        message: 'A concurrent update modified your account data. Please refresh and retry.',
+      };
     } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
       if (attempt === 0) {
-        console.warn('[RUPYO DB] Transient Redis flush failure, retrying once:', err instanceof Error ? err.message : err);
+        console.warn('[RUPYO DB] Transient Redis flush failure, retrying once with unchanged CAS version:', detail);
         continue;
       }
-      console.warn('[RUPYO DB] Failed to flush snapshot to Redis after retry:', err instanceof Error ? err.message : err);
-      return false;
+      console.error('[RUPYO DB] Failed to flush snapshot to Redis after retry:', detail);
+      discardInMemoryServerlessDb();
+      return {
+        ok: false,
+        reason: 'error',
+        message: 'Could not save this change to durable storage due to a temporary outage. Please refresh and retry.',
+      };
     }
   }
-  return false;
+  discardInMemoryServerlessDb();
+  return {
+    ok: false,
+    reason: 'error',
+    message: 'Could not save this change to durable storage. Please refresh and retry.',
+  };
 }
 
 function initializeSchema(db: Database.Database): void {

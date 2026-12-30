@@ -26,11 +26,14 @@ export async function runExpressHandler(
   res: VercelLikeResponse,
   forcedApiPath?: string
 ): Promise<void> {
+  const rawUrl = req.url || '/api';
+  const parsed = new URL(rawUrl, 'http://localhost');
+
   if (forcedApiPath) {
-    req.url = forcedApiPath;
+    parsed.searchParams.delete('__path');
+    const remainingQs = parsed.searchParams.toString();
+    req.url = `${forcedApiPath}${remainingQs ? `?${remainingQs}` : ''}`;
   } else {
-    const rawUrl = req.url || '/api';
-    const parsed = new URL(rawUrl, 'http://localhost');
     const pathParam = parsed.searchParams.get('__path') || req.query?.__path;
     if (pathParam) {
       const normalizedSegment = (Array.isArray(pathParam) ? pathParam.join('/') : pathParam)
@@ -43,7 +46,7 @@ export async function runExpressHandler(
     }
   }
 
-  if (req.body !== undefined && typeof req.body === 'object') {
+  if (req.body !== undefined && req.body !== null && typeof req.body === 'object' && !Buffer.isBuffer(req.body)) {
     req._body = true;
   }
 
@@ -58,6 +61,16 @@ export async function runExpressHandler(
     };
     res.once('finish', done);
     res.once('close', done);
-    app(req as unknown as Parameters<typeof app>[0], res as unknown as Parameters<typeof app>[1]);
+    try {
+      app(req as unknown as Parameters<typeof app>[0], res as unknown as Parameters<typeof app>[1]);
+    } catch (err) {
+      console.error('[RUPYO Vercel Adapter] Unhandled error:', err);
+      if (!res.headersSent) {
+        res.statusCode = 500;
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify({ error: 'Internal server error.' }));
+      }
+      done();
+    }
   });
 }

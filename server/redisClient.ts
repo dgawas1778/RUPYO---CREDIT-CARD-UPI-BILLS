@@ -22,6 +22,10 @@ export function isServerlessRuntime(): boolean {
   );
 }
 
+export function isProductionOrServerlessRuntime(): boolean {
+  return isServerlessRuntime() || process.env.NODE_ENV === 'production';
+}
+
 export async function redisCommand<T = unknown>(args: Array<string | number>): Promise<T> {
   const creds = getRedisCredentials();
   if (!creds) {
