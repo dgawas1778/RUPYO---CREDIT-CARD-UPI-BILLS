@@ -450,7 +450,7 @@ export const LoanApplicationSheet: React.FC<LoanApplicationSheetProps> = ({
           <div className="space-y-4">
             <div className="p-4 rounded-2xl neo-inset text-center space-y-2">
               {reviewing || !activeApp || activeApp.status === 'Submitted' || activeApp.status === 'Under Review' ? (
-                <Clock className="w-8 h-8 text-[var(--rupyo-accent)] mx-auto animate-pulse" />
+                <Clock className="w-8 h-8 text-[var(--rupyo-accent)] mx-auto" />
               ) : activeApp.status === 'Approved – Indicative' ? (
                 <CheckCircle2 className="w-8 h-8 text-[var(--rupyo-success)] mx-auto" />
               ) : (

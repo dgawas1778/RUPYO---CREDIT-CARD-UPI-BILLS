@@ -252,3 +252,91 @@ export async function sendDocumentEmail(params: {
     clearTimeout(timeout);
   }
 }
+
+export async function sendOtpEmail(params: {
+  toEmail: string;
+  otp: string;
+  expiresMinutes: number;
+}): Promise<{
+  sent: boolean;
+  providerConfigured: boolean;
+  providerName?: string;
+  statusCode: number;
+  message: string;
+}> {
+  const cfg = getEmailProviderConfig();
+  if (!cfg.configured) {
+    return {
+      sent: false,
+      providerConfigured: false,
+      statusCode: 503,
+      message:
+        'Production email delivery provider is not configured. Configure RESEND_API_KEY (or EMAIL_PROVIDER_API_KEY) and EMAIL_FROM.',
+    };
+  }
+
+  const safeOtp = escapeHtml(params.otp);
+  const safeMins = Math.max(1, Math.round(params.expiresMinutes));
+  const htmlBody = `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8" /><title>RUPYO Verification Code</title></head>
+<body style="margin:0;padding:24px;background:#0f0f10;color:#f5f3ef;font-family:Inter,Arial,sans-serif;">
+  <div style="max-width:480px;margin:0 auto;background:#19191b;border:1px solid #2e2a21;border-radius:16px;padding:28px;">
+    <p style="margin:0 0 6px;font-size:11px;letter-spacing:0.14em;color:#d6c28a;text-transform:uppercase;">RUPYO</p>
+    <h1 style="margin:0 0 10px;font-size:20px;font-weight:600;color:#f5f3ef;">Email Verification Code</h1>
+    <p style="margin:0 0 18px;font-size:13px;color:#c9c5bd;">Enter this one-time code to verify your email address. It expires in ${safeMins} minutes.</p>
+    <div style="background:#121213;border:1px solid #2e2a21;border-radius:12px;padding:18px;text-align:center;margin-bottom:18px;">
+      <span style="font-size:30px;font-weight:700;letter-spacing:0.28em;color:#d6c28a;">${safeOtp}</span>
+    </div>
+    <p style="margin:0;font-size:11px;line-height:1.5;color:#8c877f;">If you did not request this code, you can ignore this email. Never share verification codes with anyone.</p>
+  </div>
+</body>
+</html>`;
+  const textBody = `Your RUPYO email verification code is ${params.otp}. It expires in ${safeMins} minutes. Do not share this code with anyone.`;
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 10_000);
+  try {
+    const res = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${cfg.apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from: cfg.from,
+        to: [params.toEmail],
+        subject: 'Your RUPYO email verification code',
+        html: htmlBody,
+        text: textBody,
+      }),
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      return {
+        sent: false,
+        providerConfigured: true,
+        providerName: cfg.providerName,
+        statusCode: 502,
+        message: 'Email provider rejected the verification code request. Please try again later.',
+      };
+    }
+    return {
+      sent: true,
+      providerConfigured: true,
+      providerName: cfg.providerName,
+      statusCode: 200,
+      message: 'Verification code sent to your email address.',
+    };
+  } catch {
+    return {
+      sent: false,
+      providerConfigured: true,
+      providerName: cfg.providerName,
+      statusCode: 504,
+      message: 'Email delivery timed out before provider confirmation. Please try again.',
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
+}

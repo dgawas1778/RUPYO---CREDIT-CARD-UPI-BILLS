@@ -1,4 +1,15 @@
 import { BillCategory, CashbackMerchantCampaign } from '../types';
+import { TRANSACTION_REWARD_RULES } from '../../shared/financeCatalog';
+
+function getBillCoinDisclosure(category: BillCategory) {
+  const key = category === 'Credit Card' ? 'card_bill' : category === 'Loans' ? 'loan_emi' : 'utility_bill';
+  const rule = TRANSACTION_REWARD_RULES[key];
+  const maxCoins = Math.max(...rule.buckets.map((b) => b.coins));
+  return {
+    en: `Standard BBPS · ${category} qualifies for up to ${maxCoins} RUPYO Coins on ₹${rule.minAmountRupees.toLocaleString('en-IN')}+ (no instant cashback)`,
+    hi: `मानक BBPS · ₹${rule.minAmountRupees.toLocaleString('en-IN')}+ के ${category} पर अधिकतम ${maxCoins} RUPYO कॉइन (तुरंत कैशबैक नहीं)`,
+  };
+}
 
 export interface CashbackEvaluation {
   eligible: boolean;
@@ -29,11 +40,12 @@ export function evaluateBillCashback(
   if (campaigns && campaigns.length > 0) {
     const match = campaigns.find((c) => c.exactCategory === category);
     if (!match) {
+      const disc = getBillCoinDisclosure(category);
       return {
         eligible: false,
         amount: 0,
-        ruleLabel: `Standard BBPS · ${category} earns 1:1 Coins (No instant cashback)`,
-        ruleLabelHi: `मानक BBPS · ${category} पर 1:1 कॉइन मिलते हैं (तुरंत कैशबैक नहीं)`,
+        ruleLabel: disc.en,
+        ruleLabelHi: disc.hi,
       };
     }
     if (remainingGlobalCap <= 0) {
@@ -75,7 +87,7 @@ export function evaluateBillCashback(
     return {
       eligible: false,
       amount: 0,
-      ruleLabel: 'No Cashback · Card bills ≥ ₹5,000 unlock 1% cashback (1:1 Coins still earned)',
+      ruleLabel: 'No Cashback · Card bills ≥ ₹5,000 unlock 1% cashback (variable coins on ₹1,000+)',
       ruleLabelHi: 'कैशबैक नहीं · ₹5,000+ कार्ड बिल पर 1% कैशबैक अनलॉक होता है',
     };
   }
@@ -100,11 +112,12 @@ export function evaluateBillCashback(
     };
   }
 
+  const disc = getBillCoinDisclosure(category);
   return {
     eligible: false,
     amount: 0,
-    ruleLabel: `Standard BBPS · ${category} earns 1:1 Coins (No instant cashback)`,
-    ruleLabelHi: `मानक BBPS · ${category} पर 1:1 कॉइन मिलते हैं`,
+    ruleLabel: disc.en,
+    ruleLabelHi: disc.hi,
   };
 }
 

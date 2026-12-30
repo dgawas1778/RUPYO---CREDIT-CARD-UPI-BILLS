@@ -22,6 +22,7 @@ import {
   ensureServerlessDbReady,
   flushServerlessDbSnapshot,
   getDb,
+  PersistentStorageConfigError,
   resetDemoVaultAccount,
   seedPersonalizedUserAccount,
   seedUserAccount,
@@ -92,7 +93,7 @@ import {
   generateSimulatedPaymentOutcome,
   resolvePendingSimulationOutcome,
 } from './paymentSimulation.ts';
-import { isRedisConfigured, isServerlessRuntime } from './redisClient.ts';
+import { isRedisConfigured, isServerlessRuntime, redisCommand } from './redisClient.ts';
 import { generateRyoAiResponse } from './ryoAiService.ts';
 import { buildClientState } from './stateSerializer.ts';
 import { validateDemoCardSubmission } from '../shared/cardCatalog.ts';
@@ -187,24 +188,72 @@ function verifyUserMpinWithLockout(
   };
 }
 
-// Best-effort per-instance rate limiter for auth & sensitive routes
+// Distributed Redis-backed fixed-window rate limiter for auth, OTP, MPIN & payment routes.
+// Falls back cleanly to per-instance memory only when Redis is not configured (local dev) or transiently unreachable.
 const rateBuckets = new Map<string, { count: number; resetAt: number }>();
+const RATE_LIMIT_LUA = `
+  local current = redis.call('INCR', KEYS[1])
+  if current == 1 then
+    redis.call('PEXPIRE', KEYS[1], ARGV[1])
+  end
+  local ttl = redis.call('PTTL', KEYS[1])
+  return { current, ttl }
+`;
+
+function checkMemoryRateLimit(key: string, maxRequests: number, windowMs: number): { allowed: boolean; retryAfterSec: number } {
+  const now = Date.now();
+  const entry = rateBuckets.get(key);
+  if (!entry || now > entry.resetAt) {
+    rateBuckets.set(key, { count: 1, resetAt: now + windowMs });
+    return { allowed: true, retryAfterSec: 0 };
+  }
+  if (entry.count >= maxRequests) {
+    return { allowed: false, retryAfterSec: Math.max(1, Math.ceil((entry.resetAt - now) / 1000)) };
+  }
+  entry.count += 1;
+  return { allowed: true, retryAfterSec: 0 };
+}
+
 function rateLimit(maxRequests: number, windowMs: number) {
   return (req: Request, res: Response, next: NextFunction) => {
-    const key = `${req.ip || 'local'}:${req.path}`;
-    const now = Date.now();
-    const entry = rateBuckets.get(key);
-    if (!entry || now > entry.resetAt) {
-      rateBuckets.set(key, { count: 1, resetAt: now + windowMs });
+    const clientIp = (req.ip || req.socket?.remoteAddress || 'local').replace(/[^a-zA-Z0-9.:_-]/g, '').slice(0, 64) || 'local';
+    const routeKey = (req.path || '/').slice(0, 120);
+    const bucketKey = `${clientIp}:${routeKey}`;
+
+    if (!isRedisConfigured()) {
+      const local = checkMemoryRateLimit(bucketKey, maxRequests, windowMs);
+      if (!local.allowed) {
+        res.setHeader('Retry-After', String(local.retryAfterSec));
+        res.status(429).json({ error: 'Too many requests. Please wait a moment before trying again.' });
+        return;
+      }
       next();
       return;
     }
-    if (entry.count >= maxRequests) {
-      res.status(429).json({ error: 'Too many requests. Please wait a moment before trying again.' });
-      return;
-    }
-    entry.count += 1;
-    next();
+
+    const redisKey = `rupyo:rl:${bucketKey}`;
+    redisCommand<[number, number]>(['EVAL', RATE_LIMIT_LUA, 1, redisKey, String(windowMs)])
+      .then((result) => {
+        const count = Number(result?.[0] ?? 0);
+        const pttl = Number(result?.[1] ?? windowMs);
+        if (count > maxRequests) {
+          const retryAfterSec = Math.max(1, Math.ceil(Math.max(pttl, 1000) / 1000));
+          res.setHeader('Retry-After', String(retryAfterSec));
+          res.status(429).json({ error: 'Too many requests. Please wait a moment before trying again.' });
+          return;
+        }
+        next();
+      })
+      .catch((err) => {
+        console.warn('[RUPYO RL] Redis rate limiter unavailable, using per-instance fallback:', err instanceof Error ? err.message : err);
+        const local = checkMemoryRateLimit(bucketKey, maxRequests, windowMs);
+        if (!local.allowed) {
+          res.setHeader('Retry-After', String(local.retryAfterSec));
+          res.status(429).json({ error: 'Too many requests. Please wait a moment before trying again.' });
+          return;
+        }
+        next();
+      });
   };
 }
 
@@ -293,6 +342,7 @@ function requireAuth() {
 
 export function createApiApp() {
   const app = express();
+  app.set('trust proxy', 1);
   const IS_SERVERLESS = isServerlessRuntime();
   // CORS configuration for RUPYO Web and Android
   const allowedOrigins = new Set([
@@ -346,8 +396,13 @@ export function createApiApp() {
 
     if (!skipDbHydration) {
       try {
-        req.db = IS_SERVERLESS && isRedisConfigured() ? await ensureServerlessDbReady() : getDb();
+        req.db = IS_SERVERLESS ? await ensureServerlessDbReady() : getDb();
       } catch (err) {
+        if (err instanceof PersistentStorageConfigError) {
+          console.error('[RUPYO API] Persistent storage unavailable:', err.message);
+          res.status(503).json({ error: err.message, code: err.code });
+          return;
+        }
         console.error('[RUPYO API] Database initialization failed:', err);
         res.status(500).json({ error: 'Database initialization failed on server.' });
         return;
@@ -370,12 +425,14 @@ export function createApiApp() {
 
   // Healthcheck
   app.get('/api/health', (_req, res) => {
+    const persistentStorageConfigured = !IS_SERVERLESS || isRedisConfigured();
     res.json({
       ok: true,
       service: 'rupyo-server',
       today: getTodayIsoDate(),
       serverless: IS_SERVERLESS,
       redisConfigured: isRedisConfigured(),
+      persistentStorageConfigured,
       demoMode: isDemoModeEnabled(),
     });
   });
@@ -890,35 +947,23 @@ export function createApiApp() {
     });
   });
 
-  // WebAuthn registration & biometric assertion verification endpoints
+  // Device-local biometric preference registration (no unverified passwordless credential storage)
   app.post('/api/auth/webauthn/register', authMiddleware, (req: AuthedRequest, res) => {
     const db = req.db || getDb();
-    const credentialId = String(req.body?.credentialId || '').trim();
-    if (!credentialId || credentialId.length > 512) {
-      res.status(400).json({ error: 'Invalid WebAuthn credential identifier' });
-      return;
-    }
-    db.prepare(`UPDATE users SET webauthn_cred_id = ?, biometric_enabled = 1 WHERE id = ?`).run(
-      credentialId,
+    db.prepare(`UPDATE users SET webauthn_cred_id = NULL, biometric_enabled = 1 WHERE id = ?`).run(
       req.userId
     );
-    res.json({ state: buildClientState(db, req.userId!) });
+    res.json({
+      state: buildClientState(db, req.userId!),
+      mode: 'device_local',
+      note: 'Biometric preference saved for device-local payment confirmation only.',
+    });
   });
 
-  app.post('/api/auth/webauthn/login', rateLimit(20, 60_000), (req: AuthedRequest, res) => {
-    const db = req.db || getDb();
-    const mobile = String(req.body?.mobile || '').replace(/\D/g, '');
-    const credentialId = String(req.body?.credentialId || '').trim();
-    const user = db
-      .prepare(`SELECT id, webauthn_cred_id, biometric_enabled FROM users WHERE mobile = ? AND deleted_at IS NULL`)
-      .get(mobile) as { id: string; webauthn_cred_id: string | null; biometric_enabled: number } | undefined;
-
-    if (!user || !user.biometric_enabled || !user.webauthn_cred_id || user.webauthn_cred_id !== credentialId) {
-      res.status(401).json({ error: 'Device biometric credential could not be matched. Please use MPIN.' });
-      return;
-    }
-    const token = createAuthSession(db, user.id, req);
-    res.json({ token, state: buildClientState(db, user.id) });
+  app.post('/api/auth/webauthn/login', rateLimit(20, 60_000), (_req: AuthedRequest, res) => {
+    res.status(403).json({
+      error: 'Biometric passwordless sign-in is disabled because server-side passkey verification is not enabled. Please sign in with your 4-digit MPIN.',
+    });
   });
 
   app.post('/api/auth/logout', authMiddleware, (req: AuthedRequest, res) => {
@@ -1596,8 +1641,13 @@ export function createApiApp() {
       }
       const redeemAmt = user.cashback_balance;
       const now = Date.now();
-      const ref = `CBW${Math.floor(100000000 + Math.random() * 900000000)}`;
-      db.prepare(`UPDATE users SET cashback_balance = 0 WHERE id = ?`).run(userId);
+      const ref = `CBW${crypto.randomInt(100_000_000, 1_000_000_000)}`;
+      const redeemUpd = db
+        .prepare(`UPDATE users SET cashback_balance = 0 WHERE id = ? AND cashback_balance > 0`)
+        .run(userId);
+      if (redeemUpd.changes !== 1) {
+        return { ok: false, error: 'No cashback balance available to withdraw.' };
+      }
       db.prepare(`UPDATE bank_accounts SET ledger_balance = ledger_balance + ? WHERE id = ?`).run(
         redeemAmt,
         primaryBank.id
@@ -1693,7 +1743,7 @@ export function createApiApp() {
     res.json({ ok: true, state: buildClientState(db, userId) });
   });
 
-  app.post('/api/payments/upi', authMiddleware, (req: AuthedRequest, res) => {
+  app.post('/api/payments/upi', authMiddleware, rateLimit(30, 60_000), (req: AuthedRequest, res) => {
     const db = req.db || getDb();
     const userId = req.userId!;
     const idempotencyKey = String(req.get('idempotency-key') || req.body?.idempotencyKey || '').trim();
@@ -1817,7 +1867,7 @@ export function createApiApp() {
       const holdsPaise = storedRupeesToPaise(bank.applicable_holds);
       const availablePaise = Math.max(0, ledgerPaise - pendingPaise - holdsPaise);
       const now = Date.now();
-      const refId = `RUP${Math.floor(100000000 + Math.random() * 900000000)}`;
+      const refId = `RUP${crypto.randomInt(100_000_000, 1_000_000_000)}`;
       const tsLabel = `Today, ${new Date(now).toLocaleTimeString('en-IN', {
         hour: '2-digit',
         minute: '2-digit',
@@ -2115,7 +2165,7 @@ export function createApiApp() {
     res.json({ ...txResult.payload, state: buildClientState(db, userId) });
   });
 
-  app.post('/api/payments/bill', authMiddleware, (req: AuthedRequest, res) => {
+  app.post('/api/payments/bill', authMiddleware, rateLimit(30, 60_000), (req: AuthedRequest, res) => {
     const db = req.db || getDb();
     const userId = req.userId!;
     const idempotencyKey = String(req.get('idempotency-key') || req.body?.idempotencyKey || '').trim();
@@ -2298,7 +2348,7 @@ export function createApiApp() {
       const holdsPaise = storedRupeesToPaise(bank.applicable_holds);
       const availablePaise = Math.max(0, ledgerPaise - pendingPaise - holdsPaise);
       const now = Date.now();
-      const refId = `BBPS${Math.floor(100000000 + Math.random() * 900000000)}`;
+      const refId = `BBPS${crypto.randomInt(100_000_000, 1_000_000_000)}`;
       const tsLabel = `Today, ${new Date(now).toLocaleTimeString('en-IN', {
         hour: '2-digit',
         minute: '2-digit',
@@ -2734,7 +2784,7 @@ export function createApiApp() {
   }
 
   // Automatic backend status check for Pending transactions (transitions once settle_after has elapsed)
-  app.post('/api/payments/:txnId/check-status', authMiddleware, (req: AuthedRequest, res) => {
+  app.post('/api/payments/:txnId/check-status', authMiddleware, rateLimit(40, 60_000), (req: AuthedRequest, res) => {
     const db = req.db || getDb();
     const userId = req.userId!;
     const txn = db
@@ -2788,23 +2838,6 @@ export function createApiApp() {
       return;
     }
     res.json({ ...finalized, state: buildClientState(db, userId) });
-  });
-
-  // Legacy manual reconciliation endpoint retained for backward compatibility with existing integrations
-  app.post('/api/payments/:txnId/reconcile', authMiddleware, (req: AuthedRequest, res) => {
-    const db = req.db || getDb();
-    const userId = req.userId!;
-    const outcome = req.body?.outcome === 'Failed' ? 'Failed' : 'Success';
-    const reason =
-      outcome === 'Success'
-        ? 'Payment confirmation received after bank reconciliation.'
-        : 'Reconciliation timed out at beneficiary bank — reserved hold released to available balance.';
-    const result = finalizePendingTransaction(db, userId, req.params.txnId, outcome, reason);
-    if (!result.ok) {
-      res.status(400).json({ error: result.error });
-      return;
-    }
-    res.json({ ...result, state: buildClientState(db, userId) });
   });
 
   // Fetch / lookup BBPS bill details dynamically
@@ -3551,41 +3584,19 @@ export function createApiApp() {
     const db = req.db || getDb();
     const userId = req.userId!;
     const user = db
-      .prepare(`SELECT mobile, full_name, email, pan_encrypted, cibil_score FROM users WHERE id = ?`)
-      .get(userId) as
-      | { mobile: string; full_name: string; email: string; pan_encrypted: string; cibil_score: number }
-      | undefined;
+      .prepare(`SELECT mobile FROM users WHERE id = ? AND deleted_at IS NULL`)
+      .get(userId) as { mobile: string } | undefined;
 
     if (!user) {
       res.status(404).json({ error: 'User not found' });
       return;
     }
-    if (isDemoVaultAccount(user.mobile)) {
-      resetDemoVaultAccount(db, { preserveSessions: false });
-      const newToken = createAuthSession(db, userId, req);
-      res.json({ token: newToken, state: buildClientState(db, userId) });
+    if (!isDemoVaultAccount(user.mobile)) {
+      res.status(403).json({ error: 'Account reset is available only for the Demo Vault sandbox account.' });
       return;
     }
 
-    let pan = 'ABCPK4821M';
-    try {
-      pan = decryptSensitive(user.pan_encrypted);
-    } catch {
-      pan = 'ABCPK4821M';
-    }
-    db.prepare(`DELETE FROM users WHERE id = ?`).run(userId);
-    seedUserAccount(db, {
-      userId,
-      mobile: user.mobile,
-      fullName: user.full_name,
-      email: user.email,
-      pan,
-      mpin: '2580',
-      cibilScore:
-        user.cibil_score >= 300 && user.cibil_score <= 900
-          ? user.cibil_score
-          : deriveDemoEligibleScore(userId),
-    });
+    resetDemoVaultAccount(db, { preserveSessions: false });
     const newToken = createAuthSession(db, userId, req);
     res.json({ token: newToken, state: buildClientState(db, userId) });
   });

@@ -473,7 +473,7 @@ export const CardsScreen: React.FC = () => {
     const titleLabel = billCategory === 'Credit Card' ? billerName : `${billerName} (${billCategory})`;
 
     setAuthOpen(false);
-    const idempotencyKey = `bill-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const idempotencyKey = `bill-${crypto.randomUUID()}`;
 
     await runPayment({
       title: titleLabel,

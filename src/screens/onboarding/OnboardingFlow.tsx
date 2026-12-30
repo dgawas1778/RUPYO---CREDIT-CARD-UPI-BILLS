@@ -255,35 +255,6 @@ export const OnboardingFlow: React.FC = () => {
     }
   };
 
-  const handleWebAuthnSignin = async () => {
-    setLoading(true);
-    setErrorMsg('');
-    const bioRes = await authService.verifyDeviceBiometric();
-    if (!bioRes.ok || !bioRes.credentialId) {
-      setLoading(false);
-      setErrorMsg(bioRes.message);
-      return;
-    }
-    try {
-      const res = await fetch('/api/auth/webauthn/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mobile, credentialId: bioRes.credentialId }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setErrorMsg(data.error || 'Biometric sign-in failed. Use your 4-digit MPIN.');
-        return;
-      }
-      applyAuthenticatedSession(data.token, data.state);
-      showToast('Biometric verified · Welcome back', 'emerald');
-    } catch {
-      setErrorMsg('Unable to complete biometric sign-in. Use MPIN.');
-    } finally {
-      setLoading(false);
-    }
-  };
-
   const handleUserInfoSubmit = () => {
     if (fullName.trim().length < 3) {
       setErrorMsg('Enter your full name as per PAN & bank records.');
@@ -764,18 +735,6 @@ export const OnboardingFlow: React.FC = () => {
                 Forgot MPIN?
               </button>
             </div>
-
-            {biometricSupported && (
-              <button
-                type="button"
-                disabled={loading}
-                onClick={handleWebAuthnSignin}
-                className="w-full min-h-[48px] rounded-xl bg-[var(--rupyo-surface)] border border-[var(--rupyo-border)] text-[var(--rupyo-text)] text-sm font-medium flex items-center justify-center gap-2"
-              >
-                <Fingerprint className="w-4 h-4 text-[var(--rupyo-accent)]" />
-                <span>Biometric Login</span>
-              </button>
-            )}
           </div>
 
           <button

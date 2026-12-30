@@ -431,7 +431,7 @@ export const RewardsScreen: React.FC = () => {
                     transform: `rotate(${rotation}deg)`,
                     transition: spinning ? 'transform 2.5s cubic-bezier(0.16, 1, 0.3, 1)' : 'none',
                   }}
-                  className="w-52 h-52 rounded-full border-4 border-[var(--rupyo-border)] shadow-xl overflow-hidden relative bg-[#161616]"
+                  className="w-52 h-52 rounded-full border-4 border-[var(--rupyo-border)] shadow-xl overflow-hidden relative bg-[var(--rupyo-inset)]"
                 >
                   <svg viewBox="0 0 200 200" className="w-full h-full">
                     {wheelSegments.map((seg, i) => {
@@ -470,7 +470,7 @@ export const RewardsScreen: React.FC = () => {
                         </g>
                       );
                     })}
-                    <circle cx="100" cy="100" r="18" fill="#101010" stroke="#D6C28A" strokeWidth="2" />
+                    <circle cx="100" cy="100" r="18" fill="var(--rupyo-shell)" stroke="var(--rupyo-accent)" strokeWidth="2" />
                   </svg>
                 </div>
               </div>

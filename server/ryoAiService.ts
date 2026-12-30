@@ -88,15 +88,16 @@ function buildGroundedContextSummary(db: Database.Database, userId: string) {
     )
     .all(userId) as GroundedUtilityRow[];
 
+  const thirtyDaysAgo = Date.now() - 30 * 86_400_000;
   const recentTransactions = db
     .prepare(
       `SELECT title, kind, category, amount, direction, status, timestamp
        FROM transactions
-       WHERE user_id = ?
+       WHERE user_id = ? AND created_at >= ?
        ORDER BY created_at DESC
-       LIMIT 12`
+       LIMIT 200`
     )
-    .all(userId) as GroundedTxnRow[];
+    .all(userId, thirtyDaysAgo) as GroundedTxnRow[];
 
   const alerts = db
     .prepare(`SELECT title, amount, category, resolved FROM protect_alerts WHERE user_id = ?`)
@@ -145,6 +146,7 @@ function buildGroundedContextSummary(db: Database.Database, userId: string) {
   let paidCount = 0;
   let pendingCount = 0;
   let failedCount = 0;
+  let totalDebit30d = 0;
   for (const t of recentTransactions) {
     if (t.status === 'Success') paidCount += 1;
     else if (t.status === 'Pending') pendingCount += 1;
@@ -152,6 +154,7 @@ function buildGroundedContextSummary(db: Database.Database, userId: string) {
     if (t.direction === 'debit' && t.status === 'Success') {
       const cat = t.category || t.kind || 'Other';
       spendingByCategory[cat] = (spendingByCategory[cat] || 0) + t.amount;
+      totalDebit30d += t.amount;
     }
   }
   const topSpendingCategories = Object.entries(spendingByCategory)
@@ -208,6 +211,8 @@ function buildGroundedContextSummary(db: Database.Database, userId: string) {
       timestamp: t.timestamp,
     })),
     paymentHistorySummary: {
+      windowDays: 30,
+      totalDebitInr: totalDebit30d,
       recentSuccessCount: paidCount,
       recentPendingCount: pendingCount,
       recentFailedCount: failedCount,
@@ -320,24 +325,20 @@ export async function generateRyoAiResponse(
   const model = (process.env.GEMINI_RYO_MODEL || 'gemini-helium').trim() || 'gemini-helium';
   const promptInput = `Authenticated Member Snapshot:\n${ctx.summaryText}\n\nMember Question: ${query}`;
 
+  const supportsThinking = /^gemini-(helium|3|2\.5)/i.test(model);
   let lastErr: unknown = null;
   for (let attempt = 0; attempt <= RYO_AI_MAX_RETRIES; attempt++) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), RYO_AI_TIMEOUT_MS);
     try {
-      const interaction = await Promise.race([
-        ai.interactions.create({
+      const interaction = await ai.interactions.create(
+        {
           model,
           input: promptInput,
           system_instruction: systemInstruction,
-          generation_config: { thinking_level: 'low' },
+          ...(supportsThinking ? { generation_config: { thinking_level: 'low' as const } } : {}),
           store: false,
-        }),
-        new Promise<never>((_, reject) => {
-          controller.signal.addEventListener('abort', () => reject(new Error('Ryo AI request timeout')));
-        }),
-      ]);
-      clearTimeout(timer);
+        },
+        { timeout_ms: RYO_AI_TIMEOUT_MS }
+      );
 
       const text = (interaction.output_text || '').trim();
       if (!text) {
@@ -357,7 +358,6 @@ export async function generateRyoAiResponse(
             : 'factual_summary',
       };
     } catch (err) {
-      clearTimeout(timer);
       lastErr = err;
       if (attempt < RYO_AI_MAX_RETRIES && isTransientAiError(err)) {
         await new Promise((r) => setTimeout(r, 500));

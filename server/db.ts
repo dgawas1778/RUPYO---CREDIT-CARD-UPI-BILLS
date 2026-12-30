@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import Database from 'better-sqlite3';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -10,7 +11,7 @@ import {
 } from '../shared/demoScore.ts';
 import { addDaysIso, getTodayIsoDate } from './finance.ts';
 import { buildPersonalizedSeedBundle, generateProfileSeed } from './personalization.ts';
-import { isRedisConfigured, isServerlessRuntime, redisPipeline } from './redisClient.ts';
+import { isRedisConfigured, isServerlessRuntime, redisCommand, redisPipeline } from './redisClient.ts';
 
 const IS_SERVERLESS = isServerlessRuntime();
 const DATA_DIR = IS_SERVERLESS ? '/tmp/.rupyo_data' : path.resolve(process.cwd(), '.rupyo_data');
@@ -21,7 +22,20 @@ const REDIS_DB_VERSION_KEY = 'rupyo:sqlite:version';
 let dbInstance: Database.Database | null = null;
 let loadedSnapshotVersion = '';
 
+export class PersistentStorageConfigError extends Error {
+  readonly code = 'PERSISTENT_STORAGE_UNAVAILABLE';
+  constructor(message: string) {
+    super(message);
+    this.name = 'PersistentStorageConfigError';
+  }
+}
+
 export function getDb(): Database.Database {
+  if (IS_SERVERLESS && !isRedisConfigured()) {
+    throw new PersistentStorageConfigError(
+      'Persistent database storage is not configured for this serverless deployment. Configure UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN (or migrate to a managed PostgreSQL database).'
+    );
+  }
   if (dbInstance) return dbInstance;
   if (!fs.existsSync(DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
@@ -37,8 +51,13 @@ export function getDb(): Database.Database {
 }
 
 export async function ensureServerlessDbReady(): Promise<Database.Database> {
-  if (!IS_SERVERLESS || !isRedisConfigured()) {
+  if (!IS_SERVERLESS) {
     return getDb();
+  }
+  if (!isRedisConfigured()) {
+    throw new PersistentStorageConfigError(
+      'Persistent database storage is not configured for this serverless deployment. Configure UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN (or migrate to a managed PostgreSQL database).'
+    );
   }
 
   try {
@@ -57,13 +76,8 @@ export async function ensureServerlessDbReady(): Promise<Database.Database> {
       restored.pragma('foreign_keys = ON');
       initializeSchema(restored);
       seedDefaultUserIfNeeded(restored);
-      if (dbInstance && dbInstance !== restored) {
-        try {
-          dbInstance.close();
-        } catch {
-          // ignore close errors on replaced instance
-        }
-      }
+      // Do not synchronously close the prior in-memory handle while overlapping async requests
+      // on this warm instance may still hold req.db; let GC reclaim it once unreferenced.
       dbInstance = restored;
       loadedSnapshotVersion = remoteVersion || '1';
       return dbInstance;
@@ -75,29 +89,61 @@ export async function ensureServerlessDbReady(): Promise<Database.Database> {
     initializeSchema(fresh);
     seedDefaultUserIfNeeded(fresh);
     dbInstance = fresh;
-    await flushServerlessDbSnapshot();
+    loadedSnapshotVersion = '';
+    const persisted = await flushServerlessDbSnapshot();
+    if (!persisted) {
+      throw new PersistentStorageConfigError(
+        'Unable to initialize persistent Redis snapshot storage for serverless deployment.'
+      );
+    }
     return dbInstance;
   } catch (err) {
-    console.warn('[RUPYO DB] Redis snapshot hydration skipped/fallback:', err instanceof Error ? err.message : err);
-    return getDb();
+    if (err instanceof PersistentStorageConfigError) {
+      throw err;
+    }
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new PersistentStorageConfigError(
+      `Persistent serverless storage is temporarily unavailable (${detail}). Refusing to fall back to ephemeral temporary storage.`
+    );
   }
 }
 
-export async function flushServerlessDbSnapshot(): Promise<void> {
+export async function flushServerlessDbSnapshot(): Promise<boolean> {
   if (!IS_SERVERLESS || !isRedisConfigured() || !dbInstance) {
-    return;
+    return true;
   }
   try {
     const rawBuf = dbInstance.serialize();
     const compressedB64 = zlib.gzipSync(rawBuf).toString('base64');
-    const nextVersion = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    await redisPipeline([
-      ['SET', REDIS_DB_SNAPSHOT_KEY, compressedB64],
-      ['SET', REDIS_DB_VERSION_KEY, nextVersion],
+    const nextVersion = `${Date.now()}-${crypto.randomBytes(6).toString('hex')}`;
+    const casScript = `
+      local cur = redis.call('GET', KEYS[1])
+      if (not cur and ARGV[1] == '') or (cur == ARGV[1]) then
+        redis.call('SET', KEYS[2], ARGV[2])
+        redis.call('SET', KEYS[1], ARGV[3])
+        return 1
+      end
+      return 0
+    `;
+    const written = await redisCommand<number>([
+      'EVAL',
+      casScript,
+      2,
+      REDIS_DB_VERSION_KEY,
+      REDIS_DB_SNAPSHOT_KEY,
+      loadedSnapshotVersion,
+      compressedB64,
+      nextVersion,
     ]);
-    loadedSnapshotVersion = nextVersion;
+    if (written === 1) {
+      loadedSnapshotVersion = nextVersion;
+      return true;
+    }
+    console.warn('[RUPYO DB] Snapshot flush skipped due to concurrent version update; next request will re-hydrate.');
+    return false;
   } catch (err) {
     console.warn('[RUPYO DB] Failed to flush snapshot to Redis:', err instanceof Error ? err.message : err);
+    return false;
   }
 }
 
@@ -708,6 +754,13 @@ function initializeSchema(db: Database.Database): void {
   if (grantCols.length > 0 && !grantCols.some((c) => c.name === 'payment_kind')) {
     db.exec(`ALTER TABLE payment_auth_grants ADD COLUMN payment_kind TEXT NOT NULL DEFAULT 'upi'`);
   }
+
+  // Reconcile legacy Loan EMI cashback campaign copy (1.5% text vs actual 2% reward_value)
+  db.prepare(
+    `UPDATE cashback_merchants
+     SET campaign_title = '2% Cashback up to ₹175 on Loan EMIs ≥ ₹2,000'
+     WHERE id = 'camp-loans' AND reward_value = 2 AND campaign_title LIKE '1.5%%'`
+  ).run();
 }
 
 export const DEMO_VAULT_MOBILE = '9820451930';
@@ -1193,7 +1246,7 @@ export function seedUserAccount(
       { id: 'camp-uber', name: 'Uber India', vpa: 'uber@axisbank', cat: null, title: '₹35 Cashback on Uber ≥ ₹300', type: 'flat', val: 35, max: 35, min: 300, cap: 140 },
       { id: 'camp-cc', name: 'Credit Card Bill', vpa: null, cat: 'Credit Card', title: '1% Cashback up to ₹250 on Card Bills ≥ ₹5,000', type: 'pct', val: 1, max: 250, min: 5000, cap: 350 },
       { id: 'camp-elec', name: 'Electricity Bill', vpa: null, cat: 'Electricity', title: '2% Cashback up to ₹150 on Electricity ≥ ₹1,000', type: 'pct', val: 2, max: 150, min: 1000, cap: 200 },
-      { id: 'camp-loans', name: 'Loan EMI Repayment', vpa: null, cat: 'Loans', title: '1.5% Cashback up to ₹175 on Loan EMIs ≥ ₹2,000', type: 'pct', val: 2, max: 175, min: 2000, cap: 250 },
+      { id: 'camp-loans', name: 'Loan EMI Repayment', vpa: null, cat: 'Loans', title: '2% Cashback up to ₹175 on Loan EMIs ≥ ₹2,000', type: 'pct', val: 2, max: 175, min: 2000, cap: 250 },
     ];
     const insertCamp = db.prepare(
       `INSERT OR IGNORE INTO cashback_merchants (
@@ -1768,7 +1821,7 @@ export function seedPersonalizedUserAccount(
       { id: 'camp-uber', name: 'Uber India', vpa: 'uber@axisbank', cat: null, title: '₹35 Cashback on Uber ≥ ₹300', type: 'flat', val: 35, max: 35, min: 300, cap: 140 },
       { id: 'camp-cc', name: 'Credit Card Bill', vpa: null, cat: 'Credit Card', title: '1% Cashback up to ₹250 on Card Bills ≥ ₹5,000', type: 'pct', val: 1, max: 250, min: 5000, cap: 350 },
       { id: 'camp-elec', name: 'Electricity Bill', vpa: null, cat: 'Electricity', title: '2% Cashback up to ₹150 on Electricity ≥ ₹1,000', type: 'pct', val: 2, max: 150, min: 1000, cap: 200 },
-      { id: 'camp-loans', name: 'Loan EMI Repayment', vpa: null, cat: 'Loans', title: '1.5% Cashback up to ₹175 on Loan EMIs ≥ ₹2,000', type: 'pct', val: 2, max: 175, min: 2000, cap: 250 },
+      { id: 'camp-loans', name: 'Loan EMI Repayment', vpa: null, cat: 'Loans', title: '2% Cashback up to ₹175 on Loan EMIs ≥ ₹2,000', type: 'pct', val: 2, max: 175, min: 2000, cap: 250 },
     ];
     const insertCamp = db.prepare(
       `INSERT OR IGNORE INTO cashback_merchants (

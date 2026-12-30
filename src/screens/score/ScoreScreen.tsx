@@ -14,7 +14,8 @@ import { BottomSheet } from '../../components/common/BottomSheet';
 import { EmailReportModal } from '../../components/common/EmailReportModal';
 import { NeoCard } from '../../components/common/NeoCard';
 import { useApp } from '../../context/AppContext';
-import { BureauName } from '../../types';
+import { apiFetch } from '../../services/apiClient';
+import { AppState, BureauName } from '../../types';
 import { formatINR } from '../../utils/formatters';
 import { t } from '../../utils/i18n';
 
@@ -35,7 +36,7 @@ const simplifyCreditGoal = (title: string): string => {
 };
 
 export const ScoreScreen: React.FC = () => {
-  const { state, goBack, openRoute, setSelectedBureau, showToast } = useApp();
+  const { state, goBack, openRoute, setSelectedBureau, showToast, replaceServerState } = useApp();
 
   const report = state.bureauReports[state.selectedBureau];
   const canonicalScore = state.selectedBureau === 'CIBIL' ? state.userProfile.cibilScore : report.score;
@@ -43,6 +44,33 @@ export const ScoreScreen: React.FC = () => {
   const [simulateNewCard, setSimulateNewCard] = useState(false);
   const [pdfPreviewOpen, setPdfPreviewOpen] = useState(false);
   const [estimatorInfoOpen, setEstimatorInfoOpen] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const handleRefreshScore = async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      const res = await apiFetch<{
+        ok: boolean;
+        score: number;
+        source: 'live' | 'demo';
+        message?: string;
+        state: AppState;
+      }>('/api/credit-score/refresh', { method: 'POST' });
+      replaceServerState(res.state);
+      showToast(
+        res.message ||
+          (res.source === 'live'
+            ? `Score refreshed: ${res.score}`
+            : `Demo score synced: ${res.score} (simulated, not bureau-verified)`),
+        res.source === 'live' ? 'emerald' : 'amber'
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to refresh score right now.', 'crimson');
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   const utilizationBoost = Math.round((paydownAmount / 10000) * 3);
   const inquiryPenalty = simulateNewCard ? -8 : 0;
@@ -87,14 +115,25 @@ export const ScoreScreen: React.FC = () => {
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setPdfPreviewOpen(true)}
-          className="min-h-[40px] px-3 rounded-xl bg-[var(--rupyo-surface)] border border-[var(--rupyo-border)] text-xs font-medium text-[var(--rupyo-text)] flex items-center gap-1.5 hover:border-[var(--rupyo-accent)]/60 shrink-0"
-        >
-          <Mail className="w-3.5 h-3.5 text-[var(--rupyo-accent)]" />
-          <span>{t(state.language, 'emailReport')}</span>
-        </button>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            disabled={refreshing}
+            onClick={() => void handleRefreshScore()}
+            aria-label="Refresh credit score"
+            className="min-w-[40px] min-h-[40px] rounded-xl bg-[var(--rupyo-surface)] border border-[var(--rupyo-border)] text-[var(--rupyo-text)] flex items-center justify-center hover:border-[var(--rupyo-accent)]/60 disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 text-[var(--rupyo-accent)] ${refreshing ? 'animate-spin' : ''}`} />
+          </button>
+          <button
+            type="button"
+            onClick={() => setPdfPreviewOpen(true)}
+            className="min-h-[40px] px-3 rounded-xl bg-[var(--rupyo-surface)] border border-[var(--rupyo-border)] text-xs font-medium text-[var(--rupyo-text)] flex items-center gap-1.5 hover:border-[var(--rupyo-accent)]/60 shrink-0"
+          >
+            <Mail className="w-3.5 h-3.5 text-[var(--rupyo-accent)]" />
+            <span>{t(state.language, 'emailReport')}</span>
+          </button>
+        </div>
       </div>
 
       <div className="grid grid-cols-4 border-b border-[var(--rupyo-border)]">

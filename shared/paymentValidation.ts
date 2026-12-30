@@ -10,7 +10,6 @@
 export const MIN_UPI_PAISE = 100; // ₹1.00
 export const MAX_UPI_PAISE = 10_000_000; // ₹1,00,000.00
 export const MAX_BILL_PAISE = 100_000_000; // ₹10,00,000.00
-export const MAX_UPI_AMOUNT_INPUT_LENGTH = 9; // e.g. "100000.00"
 
 export type PaymentKind = 'upi' | 'bill';
 

@@ -306,7 +306,7 @@ export async function generateSupportReply(params: {
       .map((m) => `${m.sender === 'user' ? 'Customer' : 'Assistant'}: ${m.body}`)
       .join('\n');
 
-    const prompt = [
+    const systemInstruction = [
       `You are RUPYO Tier-1 Support Assistant inside an educational fintech MVP.`,
       `Rules:`,
       `- Be calm, concise (2-4 short sentences), and practical.`,
@@ -314,8 +314,9 @@ export async function generateSupportReply(params: {
       `- Never ask for MPIN, OTP, CVV, full card number, or full bank account number.`,
       `- If the customer message contains [REDACTED_*] tokens, gently remind them never to share sensitive credentials.`,
       `- If the issue is unresolved, involves fraud/unauthorized charges, or requires manual review, set needsEscalation to true and mention Tier-2 escalation.`,
-      `- Reply strictly as JSON with keys: {"reply": string, "needsEscalation": boolean}.`,
-      ``,
+    ].join('\n');
+
+    const prompt = [
       `Minimal authorized account context:`,
       contextText,
       ``,
@@ -326,11 +327,27 @@ export async function generateSupportReply(params: {
       .filter(Boolean)
       .join('\n');
 
-    const interaction = await ai.interactions.create({
-      model: modelName,
-      input: prompt,
-      store: false,
-    });
+    const interaction = await ai.interactions.create(
+      {
+        model: modelName,
+        input: prompt,
+        system_instruction: systemInstruction,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              reply: { type: 'string' },
+              needsEscalation: { type: 'boolean' },
+            },
+            required: ['reply', 'needsEscalation'],
+          },
+        },
+        store: false,
+      },
+      { timeout_ms: 12_000 }
+    );
 
     const rawText = String(interaction.output_text || '').trim();
     if (!rawText) {
@@ -340,18 +357,28 @@ export async function generateSupportReply(params: {
     let parsedReply = rawText;
     let needsEscalation = /(escalat|tier[\s-]?2|unauthorized|duplicate|fraud)/i.test(redactedUserMessage);
 
-    const jsonMatch = rawText.match(/\{[\s\S]*\}/);
-    if (jsonMatch) {
-      try {
-        const obj = JSON.parse(jsonMatch[0]) as { reply?: string; needsEscalation?: boolean };
-        if (typeof obj.reply === 'string' && obj.reply.trim()) {
-          parsedReply = obj.reply.trim();
+    try {
+      const obj = JSON.parse(rawText) as { reply?: string; needsEscalation?: boolean };
+      if (typeof obj.reply === 'string' && obj.reply.trim()) {
+        parsedReply = obj.reply.trim();
+      }
+      if (typeof obj.needsEscalation === 'boolean') {
+        needsEscalation = obj.needsEscalation;
+      }
+    } catch {
+      const jsonMatch = rawText.match(/\{[\s\S]*\}/);
+      if (jsonMatch) {
+        try {
+          const obj = JSON.parse(jsonMatch[0]) as { reply?: string; needsEscalation?: boolean };
+          if (typeof obj.reply === 'string' && obj.reply.trim()) {
+            parsedReply = obj.reply.trim();
+          }
+          if (typeof obj.needsEscalation === 'boolean') {
+            needsEscalation = obj.needsEscalation;
+          }
+        } catch {
+          // Use plain output text if JSON parsing fails
         }
-        if (typeof obj.needsEscalation === 'boolean') {
-          needsEscalation = obj.needsEscalation;
-        }
-      } catch {
-        // Use plain output text if JSON parsing fails
       }
     }
 

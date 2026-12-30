@@ -345,8 +345,19 @@ export function calculateAmortization(
   }
   const emiRaw = r === 0 ? P / n : (P * r * Math.pow(1 + r, n)) / (Math.pow(1 + r, n) - 1);
   const monthlyEmi = Math.round(emiRaw);
-  const totalRepayment = monthlyEmi * n;
-  const totalInterest = Math.max(0, totalRepayment - P);
+  let balance = P;
+  let totalRepayment = 0;
+  let totalInterest = 0;
+  for (let i = 1; i <= n; i++) {
+    const interest = Math.round(balance * r);
+    let princ = Math.min(balance, monthlyEmi - interest);
+    if (i === n) {
+      princ = balance;
+    }
+    totalInterest += interest;
+    totalRepayment += princ + interest;
+    balance = Math.max(0, balance - princ);
+  }
   return {
     monthlyEmi,
     totalInterest,

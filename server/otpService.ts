@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type Database from 'better-sqlite3';
 import { generateSecureOtp, hashOtp } from './crypto.ts';
+import { isTransactionalEmailConfigured, sendOtpEmail } from './emailService.ts';
 import {
   isRedisConfigured,
   isServerlessRuntime,
@@ -534,9 +535,7 @@ function maskEmailServer(email: string): string {
 }
 
 function isEmailProviderConfigured(): boolean {
-  // No external transactional email provider is configured in this MVP by default.
-  // Keeping this check explicit ensures production never fakes email delivery.
-  return Boolean((process.env.EMAIL_PROVIDER_API_KEY || '').trim() && (process.env.EMAIL_FROM || '').trim());
+  return isTransactionalEmailConfigured();
 }
 
 function emailRedisSessionKey(otpSessionId: string): string {
@@ -596,30 +595,21 @@ export async function requestEmailOtpSession(
     };
   }
 
+  const providerConfigured = isEmailProviderConfigured();
+  const demoMode = isDemoModeEnabled();
+
   // Production / non-demo mode: refuse fake success and never expose OTPs when no email provider is configured
-  if (!isDemoModeEnabled()) {
-    if (!isEmailProviderConfigured()) {
-      return {
-        success: false,
-        authMode: 'external_adapter',
-        providerConfigured: false,
-        maskedEmail,
-        expiresInSeconds: 0,
-        resendAfterSeconds: 0,
-        statusCode: 503,
-        message:
-          'Production email delivery provider is not configured. Email OTP cannot be sent in production mode (no OTP was exposed or logged). Configure EMAIL_PROVIDER_API_KEY and EMAIL_FROM, or enable DEMO_MODE=true for local academic testing.',
-      };
-    }
+  if (!demoMode && !providerConfigured) {
     return {
       success: false,
       authMode: 'external_adapter',
-      providerConfigured: true,
+      providerConfigured: false,
       maskedEmail,
       expiresInSeconds: 0,
       resendAfterSeconds: 0,
-      statusCode: 501,
-      message: 'Email provider adapter integration is pending deployment wiring. No OTP was exposed.',
+      statusCode: 503,
+      message:
+        'Production email delivery provider is not configured. Email OTP cannot be sent in production mode (no OTP was exposed or logged). Configure RESEND_API_KEY (or EMAIL_PROVIDER_API_KEY) and EMAIL_FROM, or enable DEMO_MODE=true for local academic testing.',
     };
   }
 
@@ -745,19 +735,60 @@ export async function requestEmailOtpSession(
       .run(otpSessionId, subjectKey, otpHash, now + OTP_TTL_MS, MAX_OTP_ATTEMPTS, now);
   }
 
+  if (!demoMode) {
+    const sentRes = await sendOtpEmail({
+      toEmail: normalizedEmail,
+      otp,
+      expiresMinutes: Math.round(OTP_TTL_SECONDS / 60),
+    });
+    if (!sentRes.sent) {
+      // Invalidate unsent OTP and clear cooldown so the user can retry cleanly
+      if (useRedis) {
+        await redisDel(
+          emailRedisSessionKey(otpSessionId),
+          emailRedisActiveKey(subjectKey),
+          emailRedisCooldownKey(subjectKey)
+        );
+      } else if (db) {
+        db.prepare(`DELETE FROM otp_sessions WHERE id = ?`).run(otpSessionId);
+      }
+      return {
+        success: false,
+        authMode: 'external_adapter',
+        providerConfigured: sentRes.providerConfigured,
+        maskedEmail,
+        expiresInSeconds: 0,
+        resendAfterSeconds: 0,
+        statusCode: sentRes.statusCode,
+        message: sentRes.message,
+      };
+    }
+    return {
+      success: true,
+      otpSessionId,
+      authMode: 'external_adapter',
+      providerConfigured: true,
+      maskedEmail,
+      expiresInSeconds: OTP_TTL_SECONDS,
+      resendAfterSeconds: RESEND_COOLDOWN_SECONDS,
+      statusCode: 200,
+      message: `Verification code sent to ${maskedEmail} (valid for 5 minutes).`,
+    };
+  }
+
   console.info(`[RUPYO DEMO EMAIL OTP] user=${userId} email=${maskedEmail} session=${otpSessionId} otp=${otp}`);
 
   return {
     success: true,
     otpSessionId,
     authMode: 'development',
-    providerConfigured: false,
+    providerConfigured,
     maskedEmail,
     expiresInSeconds: OTP_TTL_SECONDS,
     resendAfterSeconds: RESEND_COOLDOWN_SECONDS,
     statusCode: 200,
     message: 'Development email verification code generated (valid for 5 minutes).',
-    ...(isDemoModeEnabled() ? { devOtp: otp } : {}),
+    devOtp: otp,
   };
 }
 

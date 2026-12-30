@@ -133,11 +133,4 @@ export const paymentService = {
       body: {},
     });
   },
-
-  async reconcilePending(txnId: string, outcome: 'Success' | 'Failed'): Promise<{ ok: boolean; status: string; state: AppState }> {
-    return apiFetch<{ ok: boolean; status: string; state: AppState }>(`/api/payments/${txnId}/reconcile`, {
-      method: 'POST',
-      body: { outcome },
-    });
-  },
 };

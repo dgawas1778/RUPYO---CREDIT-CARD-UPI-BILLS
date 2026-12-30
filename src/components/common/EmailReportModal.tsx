@@ -168,7 +168,7 @@ export const EmailReportModal: React.FC<EmailReportModalProps> = ({ open, onClos
       <div className="space-y-4">
         {stage === 'sending' && (
           <div className="py-6 flex flex-col items-center text-center gap-3">
-            <div className="w-11 h-11 rounded-2xl bg-[var(--rupyo-accent)]/12 border border-[var(--rupyo-accent)]/30 flex items-center justify-center animate-pulse">
+            <div className="w-11 h-11 rounded-2xl bg-[var(--rupyo-accent)]/12 border border-[var(--rupyo-accent)]/30 flex items-center justify-center">
               <Mail className="w-5 h-5 text-[var(--rupyo-accent)]" strokeWidth={1.7} />
             </div>
             <p className="text-sm text-[var(--rupyo-text)]">{t(lang, 'sendingReport')}</p>

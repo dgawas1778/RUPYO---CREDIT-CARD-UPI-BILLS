@@ -173,7 +173,7 @@ export function awardControlledCoins(
   const now = Date.now();
 
   // Record every eligible evaluation (including 0-coin outcomes) to enforce daily counts & deduplication
-  db.prepare(
+  const insertInfo = db.prepare(
     `INSERT OR IGNORE INTO reward_ledger (
       id, user_id, transaction_id, activity_type, coins, direction,
       description, day_key, month_key, created_at
@@ -189,6 +189,23 @@ export function awardControlledCoins(
     monthKey,
     now
   );
+
+  if (insertInfo.changes !== 1) {
+    const existing = params.transactionId
+      ? (db
+          .prepare(`SELECT id, coins FROM reward_ledger WHERE transaction_id = ?`)
+          .get(params.transactionId) as { id: string; coins: number } | undefined)
+      : undefined;
+    return {
+      coinsAwarded: existing?.coins ?? 0,
+      outcomeLabel: existing && existing.coins > 0 ? `${existing.coins} RUPYO Coins` : 'Already processed',
+      outcomeIndex: 0,
+      duplicate: true,
+      ledgerId: existing?.id,
+      dailyEarned,
+      monthlyEarned,
+    };
+  }
 
   if (finalCoins > 0) {
     db.prepare(`UPDATE users SET rewards_balance = rewards_balance + ? WHERE id = ?`).run(

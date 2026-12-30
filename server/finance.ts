@@ -1,4 +1,5 @@
 import type Database from 'better-sqlite3';
+import { TRANSACTION_REWARD_RULES } from '../shared/financeCatalog.ts';
 
 export type DueLifecycleStatus = 'PAID' | 'OVERDUE' | 'DUE_TODAY' | 'DUE_TOMORROW' | 'UPCOMING';
 
@@ -430,6 +431,14 @@ export function evaluateExactCashback(
   }
 
   if (!campaign) {
+    const ruleKey =
+      params.category === 'Credit Card'
+        ? 'card_bill'
+        : params.category === 'Loans'
+        ? 'loan_emi'
+        : 'utility_bill';
+    const rewardRule = TRANSACTION_REWARD_RULES[ruleKey];
+    const maxCoins = Math.max(...rewardRule.buckets.map((b) => b.coins));
     return {
       eligible: false,
       amount: 0,
@@ -440,11 +449,11 @@ export function evaluateExactCashback(
       ruleLabel:
         params.kind === 'upi'
           ? 'Standard UPI transfer · Only verified partner merchants qualify for instant cashback.'
-          : `Standard BBPS · ${params.category || 'This category'} earns 1:1 RUPYO Coins (no instant cashback).`,
+          : `Standard BBPS · ${params.category || 'This category'} qualifies for up to ${maxCoins} RUPYO Coins on ₹${rewardRule.minAmountRupees.toLocaleString('en-IN')}+ (no instant cashback).`,
       ruleLabelHi:
         params.kind === 'upi'
           ? 'मानक UPI ट्रांसफर · केवल सत्यापित पार्टनर मर्चेंट पर कैशबैक लागू है।'
-          : `मानक BBPS · ${params.category || 'इस श्रेणी'} पर 1:1 कॉइन मिलते हैं (तुरंत कैशबैक नहीं)।`,
+          : `मानक BBPS · ₹${rewardRule.minAmountRupees.toLocaleString('en-IN')}+ के ${params.category || 'बिल'} पर अधिकतम ${maxCoins} RUPYO कॉइन (तुरंत कैशबैक नहीं)।`,
     };
   }
 

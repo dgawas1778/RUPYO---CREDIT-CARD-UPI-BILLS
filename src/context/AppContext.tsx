@@ -84,9 +84,8 @@ interface AppContextValue {
   // Notifications
   markNotificationRead: (notifId: string) => Promise<void>;
   markAllNotificationsRead: () => Promise<void>;
-  // Pending Status Check & Legacy Reconciliation
+  // Pending Status Check
   checkPendingTransactionStatus: (txnId: string) => Promise<PaymentStatusCheckResult>;
-  reconcilePendingTransaction: (txnId: string, outcome: 'Success' | 'Failed') => Promise<void>;
   // Convenience status helper
   lastOutcomeRefreshPending: (status: TransactionStatus) => void;
 }
@@ -565,26 +564,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [showToast]
   );
 
-  const reconcilePendingTransaction = useCallback(
-    async (txnId: string, outcome: 'Success' | 'Failed') => {
-      const res = await apiFetch<{ ok: boolean; status: string; state: AppState }>(
-        `/api/payments/${txnId}/reconcile`,
-        {
-          method: 'POST',
-          body: { outcome },
-        }
-      );
-      setState(res.state);
-      showToast(
-        outcome === 'Success'
-          ? 'Pending payment settled cleanly (no duplicate debit)'
-          : 'Hold released back to your available bank balance',
-        outcome === 'Success' ? 'emerald' : 'amber'
-      );
-    },
-    [showToast]
-  );
-
   const lastOutcomeRefreshPending = useCallback((_status: TransactionStatus) => {
     // Kept for optional hooks
   }, []);
@@ -636,7 +615,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         markNotificationRead,
         markAllNotificationsRead,
         checkPendingTransactionStatus,
-        reconcilePendingTransaction,
         lastOutcomeRefreshPending,
       }}
     >

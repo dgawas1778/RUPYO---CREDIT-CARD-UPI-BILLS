@@ -341,7 +341,7 @@ export const PayScreen: React.FC = () => {
 
     setAuthOpen(false);
     setConfirmSheetOpen(false);
-    const idempotencyKey = `upi-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const idempotencyKey = `upi-${crypto.randomUUID()}`;
 
     await runPayment({
       title: recipient.name,

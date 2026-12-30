@@ -94,7 +94,7 @@ export const MerchantDirectoryScreen: React.FC = () => {
       return;
     }
     setAuthOpen(false);
-    const idempotencyKey = `mch-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const idempotencyKey = `mch-${crypto.randomUUID()}`;
     await runPayment({
       title: selectedMerchant.merchantName,
       subtitle: selectedMerchant.exactVpa,

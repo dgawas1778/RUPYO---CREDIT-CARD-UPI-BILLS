@@ -525,9 +525,9 @@ export const ProfileScreen: React.FC = () => {
             <div className="flex items-center gap-3 min-w-0">
               <Fingerprint className="w-4 h-4 text-[var(--rupyo-text-secondary)] shrink-0" strokeWidth={1.65} />
               <div className="min-w-0">
-                <p className="text-sm font-medium text-[var(--rupyo-text)]">Biometric Login</p>
+                <p className="text-sm font-medium text-[var(--rupyo-text)]">Device Biometric Approval</p>
                 <p className="text-xs text-[var(--rupyo-muted)]">
-                  Fingerprint or Face ID · MPIN fallback · Up to ₹{biometricLimit.toLocaleString('en-IN')}
+                  Local check for payments up to ₹{biometricLimit.toLocaleString('en-IN')} · MPIN for sign-in
                 </p>
               </div>
             </div>
@@ -1157,7 +1157,7 @@ export const ProfileScreen: React.FC = () => {
                 type="button"
                 disabled={deleteBusy || deleteMpin.length !== 4 || deleteConfirmText.trim() !== 'DELETE'}
                 onClick={() => void handleDeleteAccount()}
-                className="flex-1 min-h-[48px] rounded-xl bg-[var(--rupyo-crimson)] text-white text-sm font-semibold disabled:opacity-40"
+                className="flex-1 min-h-[48px] rounded-xl bg-[#B42F2F] text-[#F5F3EF] text-sm font-semibold disabled:opacity-40 hover:bg-[#9E2828] transition-colors"
               >
                 {deleteBusy ? 'Processing...' : 'Confirm Delete'}
               </button>
