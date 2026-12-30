@@ -445,6 +445,7 @@ function initializeSchema(db: Database.Database): void {
           method TEXT NOT NULL,
           amount_paise INTEGER NOT NULL,
           purpose TEXT NOT NULL,
+          payment_kind TEXT NOT NULL DEFAULT 'upi',
           expires_at INTEGER NOT NULL,
           used INTEGER NOT NULL DEFAULT 0,
           created_at INTEGER NOT NULL
@@ -698,6 +699,14 @@ function initializeSchema(db: Database.Database): void {
       db.pragma('user_version = 5');
     });
     migrateV5();
+  }
+
+  // Ensure payment_auth_grants.payment_kind exists on databases migrated before kind-bound grants
+  const grantCols = db
+    .prepare(`PRAGMA table_info(payment_auth_grants)`)
+    .all() as Array<{ name: string }>;
+  if (grantCols.length > 0 && !grantCols.some((c) => c.name === 'payment_kind')) {
+    db.exec(`ALTER TABLE payment_auth_grants ADD COLUMN payment_kind TEXT NOT NULL DEFAULT 'upi'`);
   }
 }
 

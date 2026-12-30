@@ -1049,6 +1049,7 @@ export const PayScreen: React.FC = () => {
         amount={amountValidation.valid && amountValidation.normalizedAmount ? amountValidation.normalizedAmount : 0}
         title={`Pay ${recipient?.name || ''}`}
         subtitle={recipient?.maskedHandle || ''}
+        paymentKind="upi"
         paymentMethod="UPI"
         bankLabel={
           selectedSourceBank

@@ -364,6 +364,7 @@ export const MerchantDirectoryScreen: React.FC = () => {
         amount={amountValidation.valid && amountValidation.normalizedAmount ? amountValidation.normalizedAmount : 0}
         title={`Pay ${selectedMerchant?.merchantName || ''}`}
         subtitle={selectedMerchant?.exactVpa || ''}
+        paymentKind="upi"
         paymentMethod="UPI"
         bankLabel={primaryBank ? `${primaryBank.bankName} ${primaryBank.maskedAccount}` : undefined}
         beneficiaryName={selectedMerchant?.merchantName}

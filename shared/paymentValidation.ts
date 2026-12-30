@@ -9,7 +9,10 @@
 
 export const MIN_UPI_PAISE = 100; // ₹1.00
 export const MAX_UPI_PAISE = 10_000_000; // ₹1,00,000.00
+export const MAX_BILL_PAISE = 100_000_000; // ₹10,00,000.00
 export const MAX_UPI_AMOUNT_INPUT_LENGTH = 9; // e.g. "100000.00"
+
+export type PaymentKind = 'upi' | 'bill';
 
 const STRICT_DECIMAL_RE = /^\d{1,9}(?:\.(\d{1,2}))?$/;
 
@@ -85,10 +88,11 @@ export function formatPaiseINR(paise: number): string {
   return `${sign}₹${wholeFormatted}.${String(frac).padStart(2, '0')}`;
 }
 
-/**
- * Validates a raw UPI payment amount input (string or number) against MVP demo limits.
- */
-export function validateUpiAmountInput(rawInput: string | number | null | undefined): UpiAmountValidationResult {
+function validateAmountWithCap(
+  rawInput: string | number | null | undefined,
+  maxPaise: number,
+  maxErrorMessage: string
+): UpiAmountValidationResult {
   if (rawInput === null || rawInput === undefined) {
     return { valid: false, error: 'Please enter a valid payment amount.' };
   }
@@ -105,7 +109,6 @@ export function validateUpiAmountInput(rawInput: string | number | null | undefi
     return { valid: false, error: 'Please enter a valid payment amount.' };
   }
 
-  // Reject excessively long inputs early (more than 9 chars when containing decimals, or >6 whole digits)
   const parts = trimmed.split('.');
   if (parts.length > 2) {
     return { valid: false, error: 'Please enter a valid payment amount.' };
@@ -123,8 +126,8 @@ export function validateUpiAmountInput(rawInput: string | number | null | undefi
     return { valid: false, error: 'Enter an amount of at least ₹1.' };
   }
 
-  if (paise > MAX_UPI_PAISE) {
-    return { valid: false, error: 'Maximum transaction amount is ₹1,00,000.' };
+  if (paise > maxPaise) {
+    return { valid: false, error: maxErrorMessage };
   }
 
   return {
@@ -133,6 +136,13 @@ export function validateUpiAmountInput(rawInput: string | number | null | undefi
     normalizedAmount: paiseToRupeesNumber(paise),
     formatted: formatPaiseINR(paise),
   };
+}
+
+/**
+ * Validates a raw UPI payment amount input (string or number) against MVP demo limits (₹1 to ₹1,00,000).
+ */
+export function validateUpiAmountInput(rawInput: string | number | null | undefined): UpiAmountValidationResult {
+  return validateAmountWithCap(rawInput, MAX_UPI_PAISE, 'Maximum transaction amount is ₹1,00,000.');
 }
 
 /**
@@ -190,21 +200,32 @@ export function validateConsumerIdentifier(
 }
 
 /**
- * Validates a bill/EMI payment amount using pure string-to-paise integer math.
- * Supports paise precision (up to 2 decimal places), matching UPI payments.
+ * Validates a bill/card/EMI payment amount using pure string-to-paise integer math.
+ * Supports paise precision (up to 2 decimal places) with a separate ₹10,00,000 ceiling.
  */
 export function validateBillAmountInput(
   rawInput: string | number | null | undefined,
-  outstandingDue?: number
+  outstandingDue?: number,
+  options?: { fullPaymentOnly?: boolean }
 ): UpiAmountValidationResult {
+  const base = validateAmountWithCap(
+    rawInput,
+    MAX_BILL_PAISE,
+    'Maximum bill payment amount is ₹10,00,000.'
+  );
   if (outstandingDue !== undefined) {
     const duePaise = storedRupeesToPaise(outstandingDue);
     if (duePaise <= 0) {
       return { valid: false, error: 'No outstanding amount due for this bill.' };
     }
-    const base = validateUpiAmountInput(rawInput);
     if (!base.valid || base.amountPaise === undefined) {
       return base;
+    }
+    if (options?.fullPaymentOnly && base.amountPaise !== duePaise) {
+      return {
+        valid: false,
+        error: `Monthly EMI must be paid in full (${formatPaiseINR(duePaise)}) in a single payment.`,
+      };
     }
     if (base.amountPaise > duePaise) {
       return {
@@ -214,7 +235,7 @@ export function validateBillAmountInput(
     }
     return base;
   }
-  return validateUpiAmountInput(rawInput);
+  return base;
 }
 
 export function maskEmailAddress(email: string): string {

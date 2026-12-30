@@ -378,8 +378,14 @@ export const CardsScreen: React.FC = () => {
       ? activePayCard.currentDue
       : fetchedBill?.dueAmount ?? 0;
 
+  const isLoanEmi = billCategory === 'Loans';
+
   const billAmountValidation = fetchedBill
-    ? validateBillPaymentAmount(customAmount, outstandingDue)
+    ? validateBillPaymentAmount(
+        isLoanEmi ? String(outstandingDue) : customAmount,
+        outstandingDue,
+        { fullPaymentOnly: isLoanEmi }
+      )
     : { valid: false, normalizedAmount: 0 };
 
   const payAmount = billAmountValidation.valid && billAmountValidation.normalizedAmount
@@ -448,13 +454,17 @@ export const CardsScreen: React.FC = () => {
       showToast(idCheck.error || 'Enter a valid consumer or account identifier.', 'crimson');
       return;
     }
-    const checked = validateBillPaymentAmount(customAmount, outstandingDue);
+    const checked = validateBillPaymentAmount(
+      isLoanEmi ? String(outstandingDue) : customAmount,
+      outstandingDue,
+      { fullPaymentOnly: isLoanEmi }
+    );
     if (!checked.valid || checked.normalizedAmount === undefined) {
       showToast(checked.error || 'Enter a valid payment amount.', 'crimson');
       return;
     }
     const amountNum = checked.normalizedAmount;
-    const rawAmountStr = customAmount.trim();
+    const rawAmountStr = isLoanEmi ? String(outstandingDue) : customAmount.trim();
 
     const activeMethod = paymentMethod;
     const sourceLabel = selectedSourceBank
@@ -895,15 +905,26 @@ export const CardsScreen: React.FC = () => {
                             id="bill-amount-input"
                             type="text"
                             inputMode="decimal"
-                            value={customAmount}
+                            readOnly={isLoanEmi}
+                            value={isLoanEmi && fetchedBill ? String(outstandingDue) : customAmount}
                             onChange={(e) => {
+                              if (isLoanEmi) return;
                               setCustomAmount(sanitizeUpiAmountInput(e.target.value));
                             }}
                             placeholder="0.00"
+                            aria-readonly={isLoanEmi}
                             aria-invalid={customAmount.trim().length > 0 && !billAmountValidation.valid}
-                            className="rupyo-input min-h-[48px] pl-8 text-lg font-bold font-mono-tabular"
+                            className={`rupyo-input min-h-[48px] pl-8 text-lg font-bold font-mono-tabular ${
+                              isLoanEmi ? 'opacity-85 cursor-not-allowed' : ''
+                            }`}
                           />
                         </div>
+
+                        {isLoanEmi && (
+                          <p className="text-[11px] text-[var(--rupyo-muted)] leading-snug pt-0.5">
+                            Monthly EMI must be paid in full as a single payment. Partial payments are not allowed.
+                          </p>
+                        )}
 
                         {customAmount.trim().length > 0 && !billAmountValidation.valid && billAmountValidation.error && (
                           <p
@@ -1025,6 +1046,7 @@ export const CardsScreen: React.FC = () => {
           amount={payAmount}
           title={`Authorize ${billCategory} Payment`}
           subtitle={`${billerName} via ${paymentMethod}`}
+          paymentKind="bill"
           paymentMethod={paymentMethod}
           bankLabel={
             selectedSourceBank

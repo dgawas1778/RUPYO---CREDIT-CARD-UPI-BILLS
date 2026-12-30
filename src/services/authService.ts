@@ -1,3 +1,4 @@
+import { PaymentKind } from '../../shared/paymentValidation';
 import { AppState } from '../types';
 import { apiFetch, setAuthToken } from './apiClient';
 
@@ -9,6 +10,7 @@ export interface OtpSendResult {
   resendAfterSeconds: number;
   message: string;
   devOtp?: string;
+  code?: string;
 }
 
 export interface OtpVerifyResult {
@@ -67,6 +69,7 @@ export const authService = {
         expiresInSeconds: 0,
         resendAfterSeconds: e.payload?.resendAfterSeconds ?? 0,
         message: e.message || 'Unable to generate verification OTP.',
+        code: e.payload?.code,
       };
     }
   },
@@ -231,6 +234,7 @@ export const authService = {
 
   async authorizePayment(params: {
     method: 'mpin' | 'biometric' | 'debit_otp' | 'netbanking';
+    paymentKind: PaymentKind;
     amount: number;
     purpose?: string;
     mpin?: string;
@@ -238,13 +242,13 @@ export const authService = {
     simulatedOtp?: string;
     bankName?: string;
     confirmed?: boolean;
-  }): Promise<{ authorized: boolean; authGrantId?: string; message?: string; code?: string }> {
+  }): Promise<{ authorized: boolean; authGrantId?: string; paymentKind?: PaymentKind; message?: string; code?: string }> {
     try {
-      const res = await apiFetch<{ authorized: boolean; authGrantId: string }>('/api/auth/authorize-payment', {
+      const res = await apiFetch<{ authorized: boolean; authGrantId: string; paymentKind?: PaymentKind }>('/api/auth/authorize-payment', {
         method: 'POST',
         body: params,
       });
-      return { authorized: res.authorized, authGrantId: res.authGrantId };
+      return { authorized: res.authorized, authGrantId: res.authGrantId, paymentKind: res.paymentKind };
     } catch (err) {
       const e = err as Error & { payload?: { code?: string; error?: string } };
       return {

@@ -79,7 +79,8 @@ export const OnboardingFlow: React.FC = () => {
   const [devOtpHint, setDevOtpHint] = useState<string | null>(null);
   const [otpAuthMode, setOtpAuthMode] = useState<'development' | 'external_adapter'>('development');
   const [otp, setOtp] = useState('');
-  const [resendTimer, setResendTimer] = useState(60);
+  const [resendTimer, setResendTimer] = useState(0);
+  const [cooldownMobile, setCooldownMobile] = useState('');
   const [signinMpinStage, setSigninMpinStage] = useState(false);
   const [signinMpin, setSigninMpin] = useState('');
 
@@ -98,6 +99,7 @@ export const OnboardingFlow: React.FC = () => {
 
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [accountExistsConflict, setAccountExistsConflict] = useState(false);
   const [signupTicket, setSignupTicket] = useState('');
   const inFlightRef = useRef(false);
 
@@ -114,10 +116,16 @@ export const OnboardingFlow: React.FC = () => {
   }, [step, setOnboardingStep]);
 
   useEffect(() => {
-    if (step !== 'SCR-03' || !otpStage || resendTimer <= 0) return;
-    const interval = setInterval(() => setResendTimer((t) => t - 1), 1000);
+    if (step !== 'SCR-03') return;
+    if (resendTimer <= 0) {
+      if (cooldownMobile) setCooldownMobile('');
+      return;
+    }
+    const interval = setInterval(() => {
+      setResendTimer((t) => Math.max(0, t - 1));
+    }, 1000);
     return () => clearInterval(interval);
-  }, [step, otpStage, resendTimer]);
+  }, [step, resendTimer, cooldownMobile]);
 
   // Auto-advance introductory carousel every 4.5s (pauses on interaction or reduced motion)
   useEffect(() => {
@@ -131,21 +139,34 @@ export const OnboardingFlow: React.FC = () => {
   const isMobileValid = /^[6-9]\d{9}$/.test(mobile);
   const isEmailValid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
 
+  const isSignupCooldownActive = authMode === 'signup' && resendTimer > 0 && mobile === cooldownMobile;
+
   const handleSendOtp = async () => {
     if (inFlightRef.current) return;
     if (!isMobileValid) {
       setErrorMsg('Enter a valid 10-digit Indian mobile number starting with 6–9.');
       return;
     }
+    if (resendTimer > 0 && mobile === cooldownMobile) {
+      setErrorMsg(`Please wait ${resendTimer}s before requesting a new OTP.`);
+      return;
+    }
     inFlightRef.current = true;
     setLoading(true);
     setErrorMsg('');
+    setAccountExistsConflict(false);
     try {
       const purpose = authMode === 'signin' ? 'login' : 'signup';
       const res = await authService.sendOtp(mobile, purpose);
       if (!res.success || !res.otpSessionId) {
         if (res.resendAfterSeconds > 0) {
+          setCooldownMobile(mobile);
           setResendTimer(res.resendAfterSeconds);
+        }
+        if (res.code === 'ACCOUNT_EXISTS') {
+          setAccountExistsConflict(true);
+          setErrorMsg('Account already exists. Please sign in.');
+          return;
         }
         setErrorMsg(res.message);
         return;
@@ -157,6 +178,7 @@ export const OnboardingFlow: React.FC = () => {
       setOtp('');
       updateUserProfile({ mobile });
       setOtpStage(true);
+      setCooldownMobile(mobile);
       setResendTimer(res.resendAfterSeconds || 60);
       showToast(
         res.authMode === 'development'
@@ -190,10 +212,15 @@ export const OnboardingFlow: React.FC = () => {
 
       if (authMode === 'signin') {
         if (!res.accountExists) {
-          setErrorMsg('No existing account matches this mobile. Switched to Member Registration.');
           setAuthMode('signup');
-          setSignupTicket(res.signupTicket || '');
-          setOnboardingStep('SCR-03B');
+          setOtpStage(false);
+          setSigninMpinStage(false);
+          setOtp('');
+          setOtpSessionId('');
+          setDevOtpHint(null);
+          setSignupTicket('');
+          setCooldownMobile(mobile);
+          setErrorMsg('No account found for this number. Please request a signup OTP to create an account.');
           return;
         }
         setSigninMpinStage(true);
@@ -886,12 +913,39 @@ export const OnboardingFlow: React.FC = () => {
                 onChange={(e) => {
                   setMobile(e.target.value.replace(/\D/g, '').slice(0, 10));
                   setErrorMsg('');
+                  setAccountExistsConflict(false);
                 }}
                 placeholder="Enter 10-digit mobile"
                 className="rupyo-input flex-1 min-w-0 text-base tabular-nums"
               />
             </div>
-            {errorMsg && <p className="text-xs text-[var(--rupyo-crimson)] pt-1">{errorMsg}</p>}
+            {errorMsg && (
+              <div className="space-y-2 pt-1">
+                <p role="alert" className="text-xs text-[var(--rupyo-crimson)]">
+                  {errorMsg}
+                </p>
+                {accountExistsConflict && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthMode('signin');
+                      setAccountExistsConflict(false);
+                      setErrorMsg('');
+                      setOtpStage(false);
+                      setSigninMpinStage(false);
+                    }}
+                    className="min-h-[38px] px-3.5 rounded-xl bg-[var(--rupyo-surface)] border border-[var(--rupyo-accent)]/50 text-xs font-semibold text-[var(--rupyo-accent)] hover:bg-[var(--rupyo-surface-hover)] transition-colors"
+                  >
+                    Switch to Sign In
+                  </button>
+                )}
+              </div>
+            )}
+            {isSignupCooldownActive && (
+              <p className="text-xs text-[var(--rupyo-muted)] tabular-nums">
+                You can request a signup OTP in {resendTimer}s.
+              </p>
+            )}
             <AcademicDemoNotice compact className="mt-3" />
           </div>
         </div>
@@ -899,11 +953,15 @@ export const OnboardingFlow: React.FC = () => {
         <div className="pt-4">
           <button
             type="button"
-            disabled={loading || mobile.length !== 10}
+            disabled={loading || mobile.length !== 10 || isSignupCooldownActive}
             onClick={handleSendOtp}
             className="w-full btn-primary disabled:opacity-45"
           >
-            {loading ? 'Sending code...' : 'Continue'}
+            {loading
+              ? 'Sending code...'
+              : isSignupCooldownActive
+              ? `Wait ${resendTimer}s`
+              : 'Continue'}
           </button>
         </div>
       </motion.div>

@@ -399,6 +399,28 @@ export function createApiApp() {
       res.status(400).json({ error: 'Invalid OTP purpose' });
       return;
     }
+
+    if (purpose === 'signup' && /^[6-9]\d{9}$/.test(mobile)) {
+      const checkDb = req.db || getDb();
+      const activeExisting = checkDb
+        .prepare(`SELECT id FROM users WHERE mobile = ? AND deleted_at IS NULL`)
+        .get(mobile) as { id: string } | undefined;
+      if (activeExisting) {
+        const message = 'Account already exists. Please sign in.';
+        res.status(409).json({
+          success: false,
+          statusCode: 409,
+          code: 'ACCOUNT_EXISTS',
+          authMode: isDemoModeEnabled() ? 'development' : 'external_adapter',
+          expiresInSeconds: 0,
+          resendAfterSeconds: 0,
+          error: message,
+          message,
+        });
+        return;
+      }
+    }
+
     const db = isRedisConfigured() ? null : req.db || getDb();
     const result = await requestOtpSession(mobile, purpose, db);
     const status = result.statusCode || (result.success ? 200 : 400);
@@ -589,13 +611,23 @@ export function createApiApp() {
     res.json({ verified: true, demoVaultAuthorized: Boolean(check.demoVaultAuthorized) });
   });
 
-  // Authoritative payment authorization grant endpoint (enforces ₹5,000 biometric cap server-side)
+  // Authoritative payment authorization grant endpoint (enforces ₹5,000 biometric cap, MPIN lockout, and paymentKind limits)
   app.post('/api/auth/authorize-payment', authMiddleware, rateLimit(30, 60_000), (req: AuthedRequest, res) => {
     const db = req.db || getDb();
     const userId = req.userId!;
     const method = String(req.body?.method || 'mpin');
     const purpose = String(req.body?.purpose || 'payment').slice(0, 40);
-    const amountCheck = validateUpiAmountInput(req.body?.amount);
+    const paymentKindRaw = String(req.body?.paymentKind || '').trim();
+    if (paymentKindRaw !== 'upi' && paymentKindRaw !== 'bill') {
+      res.status(400).json({ error: 'Valid paymentKind ("upi" or "bill") is required.' });
+      return;
+    }
+    const paymentKind: 'upi' | 'bill' = paymentKindRaw;
+
+    const amountCheck =
+      paymentKind === 'bill'
+        ? validateBillAmountInput(req.body?.amount)
+        : validateUpiAmountInput(req.body?.amount);
     if (!amountCheck.valid || amountCheck.amountPaise === undefined) {
       res.status(400).json({ error: amountCheck.error || 'Valid positive transaction amount is required.' });
       return;
@@ -641,6 +673,12 @@ export function createApiApp() {
         res.status(400).json({ error: 'Enter the 6-digit simulated verification code.' });
         return;
       }
+      const mpin = String(req.body?.mpin || '');
+      const check = verifyUserMpinWithLockout(db, userId, mpin, { allowDemoVaultPin: true });
+      if (!check.ok) {
+        res.status(check.statusCode).json({ error: check.error || 'Incorrect 4-digit MPIN.' });
+        return;
+      }
     } else if (method === 'netbanking') {
       const bankName = String(req.body?.bankName || '').trim();
       const confirmed = Boolean(req.body?.confirmed);
@@ -648,19 +686,26 @@ export function createApiApp() {
         res.status(400).json({ error: 'Select a bank and confirm the simulated net banking request.' });
         return;
       }
+      const mpin = String(req.body?.mpin || '');
+      const check = verifyUserMpinWithLockout(db, userId, mpin, { allowDemoVaultPin: true });
+      if (!check.ok) {
+        res.status(check.statusCode).json({ error: check.error || 'Incorrect 4-digit MPIN.' });
+        return;
+      }
     }
 
     const now = Date.now();
     const grantId = `pag_${crypto.randomUUID()}`;
     db.prepare(
-      `INSERT INTO payment_auth_grants (id, user_id, method, amount_paise, purpose, expires_at, used, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, 0, ?)`
-    ).run(grantId, userId, method, amountPaise, purpose, now + 120_000, now);
+      `INSERT INTO payment_auth_grants (id, user_id, method, amount_paise, purpose, payment_kind, expires_at, used, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)`
+    ).run(grantId, userId, method, amountPaise, purpose, paymentKind, now + 120_000, now);
 
     res.json({
       authorized: true,
       authGrantId: grantId,
       method,
+      paymentKind,
       amountPaise,
       expiresInSeconds: 120,
     });
@@ -1704,14 +1749,28 @@ export function createApiApp() {
 
     const txResult = db.transaction(() => {
       const grant = db
-        .prepare(`SELECT id, user_id, method, amount_paise, expires_at, used FROM payment_auth_grants WHERE id = ?`)
+        .prepare(`SELECT id, user_id, method, payment_kind, amount_paise, expires_at, used FROM payment_auth_grants WHERE id = ?`)
         .get(authGrantId) as
-        | { id: string; user_id: string; method: string; amount_paise: number; expires_at: number; used: number }
+        | {
+            id: string;
+            user_id: string;
+            method: string;
+            payment_kind: string;
+            amount_paise: number;
+            expires_at: number;
+            used: number;
+          }
         | undefined;
       if (!grant || grant.user_id !== userId || grant.used || Date.now() > grant.expires_at) {
         return {
           httpStatus: 403,
           payload: { error: 'Payment authorization expired or invalid. Please re-authorize.' },
+        };
+      }
+      if (grant.payment_kind !== 'upi') {
+        return {
+          httpStatus: 403,
+          payload: { error: 'Payment authorization is not valid for UPI transfers.' },
         };
       }
       if (grant.amount_paise !== amountPaise) {
@@ -2111,6 +2170,35 @@ export function createApiApp() {
     const amount = amountCheck.normalizedAmount;
     const formattedBillAmount = amountCheck.formatted || formatPaiseINR(billAmountPaise);
 
+    // Monthly Loan EMIs must be paid in full as a single payment (no partial payments)
+    if (category === 'Loans') {
+      const loanRow = (
+        billId
+          ? db
+              .prepare(`SELECT id, bill_amount, status FROM utility_bills WHERE id = ? AND user_id = ?`)
+              .get(billId, userId)
+          : db
+              .prepare(
+                `SELECT id, bill_amount, status FROM utility_bills WHERE user_id = ? AND category = 'Loans' AND consumer_number = ? LIMIT 1`
+              )
+              .get(userId, consumerNumber)
+      ) as { id: string; bill_amount: number; status: string } | undefined;
+
+      if (loanRow) {
+        if (loanRow.status === 'PAID') {
+          res.status(400).json({ error: 'This EMI is already paid.' });
+          return;
+        }
+        const expectedEmiPaise = storedRupeesToPaise(loanRow.bill_amount);
+        if (billAmountPaise !== expectedEmiPaise) {
+          res.status(400).json({
+            error: `Monthly EMI must be paid in full (${formatPaiseINR(expectedEmiPaise)}) as a single payment.`,
+          });
+          return;
+        }
+      }
+    }
+
     if (authMethod === 'biometric' && billAmountPaise > BIOMETRIC_PAYMENT_LIMIT_PAISE) {
       res.status(403).json({
         error: `Biometric authorization is available only for payments up to ₹${BIOMETRIC_PAYMENT_LIMIT_RUPEES.toLocaleString('en-IN')}. Please use your 4-digit MPIN.`,
@@ -2129,14 +2217,28 @@ export function createApiApp() {
 
     const txResult = db.transaction(() => {
       const grant = db
-        .prepare(`SELECT id, user_id, method, amount_paise, expires_at, used FROM payment_auth_grants WHERE id = ?`)
+        .prepare(`SELECT id, user_id, method, payment_kind, amount_paise, expires_at, used FROM payment_auth_grants WHERE id = ?`)
         .get(authGrantId) as
-        | { id: string; user_id: string; method: string; amount_paise: number; expires_at: number; used: number }
+        | {
+            id: string;
+            user_id: string;
+            method: string;
+            payment_kind: string;
+            amount_paise: number;
+            expires_at: number;
+            used: number;
+          }
         | undefined;
       if (!grant || grant.user_id !== userId || grant.used || Date.now() > grant.expires_at) {
         return {
           httpStatus: 403,
           payload: { error: 'Payment authorization expired or invalid. Please re-authorize.' },
+        };
+      }
+      if (grant.payment_kind !== 'bill') {
+        return {
+          httpStatus: 403,
+          payload: { error: 'Payment authorization is not valid for bill, card, or loan payments.' },
         };
       }
       if (grant.amount_paise !== billAmountPaise) {

@@ -171,9 +171,10 @@ export interface BillAmountValidationResult {
  */
 export function validateBillPaymentAmount(
   rawAmount: string,
-  outstandingDue: number
+  outstandingDue: number,
+  options?: { fullPaymentOnly?: boolean }
 ): BillAmountValidationResult {
-  const res = validateBillAmountInput(rawAmount, outstandingDue);
+  const res = validateBillAmountInput(rawAmount, outstandingDue, options);
   return {
     valid: res.valid,
     error: res.error,

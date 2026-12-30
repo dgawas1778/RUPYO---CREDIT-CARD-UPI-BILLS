@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Building2, CreditCard, Fingerprint, Lock, ShieldCheck, Smartphone } from 'lucide-react';
 import { BIOMETRIC_PAYMENT_LIMIT_RUPEES } from '../../../shared/financeCatalog';
 import { formatCardNumberInput } from '../../../shared/cardCatalog';
+import { PaymentKind } from '../../../shared/paymentValidation';
 import { useApp } from '../../context/AppContext';
 import { authService } from '../../services/authService';
 import { formatINR } from '../../utils/formatters';
@@ -22,6 +23,7 @@ interface AuthorizationSheetProps {
   amount: number;
   title: string;
   subtitle: string;
+  paymentKind: PaymentKind;
   paymentMethod?: PaymentRailMethod;
   bankLabel?: string;
   beneficiaryName?: string;
@@ -44,6 +46,7 @@ export const AuthorizationSheet: React.FC<AuthorizationSheetProps> = ({
   amount,
   title,
   subtitle,
+  paymentKind,
   paymentMethod = 'UPI',
   bankLabel,
   beneficiaryName,
@@ -101,6 +104,7 @@ export const AuthorizationSheet: React.FC<AuthorizationSheetProps> = ({
     setError('');
     const authRes = await authService.authorizePayment({
       method: 'mpin',
+      paymentKind,
       amount,
       purpose: paymentMethod,
       mpin,
@@ -134,6 +138,7 @@ export const AuthorizationSheet: React.FC<AuthorizationSheetProps> = ({
     }
     const authRes = await authService.authorizePayment({
       method: 'biometric',
+      paymentKind,
       amount,
       purpose: paymentMethod,
     });
@@ -174,13 +179,19 @@ export const AuthorizationSheet: React.FC<AuthorizationSheetProps> = ({
       setError('Enter the 6-digit simulated verification code.');
       return;
     }
+    if (mpin.length !== 4) {
+      setError('Enter your 4-digit RUPYO MPIN.');
+      return;
+    }
     setBusy(true);
     setError('');
     const digits = debitNumber.replace(/\D/g, '');
     const authRes = await authService.authorizePayment({
       method: 'debit_otp',
+      paymentKind,
       amount,
       purpose: 'Debit Card',
+      mpin,
       cardLast4: digits.slice(-4),
       simulatedOtp: debitOtp,
     });
@@ -194,12 +205,17 @@ export const AuthorizationSheet: React.FC<AuthorizationSheetProps> = ({
     } finally {
       setBusy(false);
       setDebitOtp('');
+      setMpin('');
       setDebitStep('card');
     }
   };
 
   const handleNetBankingAuthorize = async () => {
     if (busy) return;
+    if (mpin.length !== 4) {
+      setError('Enter your 4-digit RUPYO MPIN.');
+      return;
+    }
     if (!nbConfirmed) {
       setError('Confirm the simulated net banking instruction to proceed.');
       return;
@@ -208,8 +224,10 @@ export const AuthorizationSheet: React.FC<AuthorizationSheetProps> = ({
     setError('');
     const authRes = await authService.authorizePayment({
       method: 'netbanking',
+      paymentKind,
       amount,
       purpose: 'NetBanking',
+      mpin,
       bankName: nbBank,
       confirmed: true,
     });
@@ -222,6 +240,7 @@ export const AuthorizationSheet: React.FC<AuthorizationSheetProps> = ({
       await onAuthorized({ authGrantId: authRes.authGrantId, authMethod: 'netbanking' });
     } finally {
       setBusy(false);
+      setMpin('');
       setNbConfirmed(false);
     }
   };
@@ -400,20 +419,47 @@ export const AuthorizationSheet: React.FC<AuthorizationSheetProps> = ({
                     }}
                     label="6-digit simulated code"
                   />
+                  <div className="space-y-2.5 pt-2">
+                    <label className="text-sm font-medium text-[var(--rupyo-text)] flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-2">
+                        <Lock className="w-4 h-4 text-[var(--rupyo-muted)]" />
+                        <span>Enter 4-Digit RUPYO MPIN</span>
+                      </span>
+                      {state.demoVaultActive && (
+                        <span className="text-[11px] font-medium text-[var(--rupyo-muted)] tabular-nums">
+                          Demo Vault: 0000
+                        </span>
+                      )}
+                    </label>
+                    <PinInput
+                      length={4}
+                      value={mpin}
+                      onChange={(next) => {
+                        setMpin(next);
+                        if (error) setError('');
+                      }}
+                      masked
+                      label="4-digit MPIN"
+                    />
+                  </div>
                   {error && <p className="text-xs text-[var(--rupyo-crimson)]">{error}</p>}
                 </div>
                 <div className="flex gap-2.5">
                   <button
                     type="button"
                     disabled={busy}
-                    onClick={() => setDebitStep('card')}
+                    onClick={() => {
+                      setMpin('');
+                      setError('');
+                      setDebitStep('card');
+                    }}
                     className="btn-secondary px-4"
                   >
                     Back
                   </button>
                   <button
                     type="button"
-                    disabled={busy || debitOtp.length !== 6}
+                    disabled={busy || debitOtp.length !== 6 || mpin.length !== 4}
                     onClick={handleDebitAuthorize}
                     className="flex-1 btn-primary disabled:opacity-45"
                   >
@@ -484,6 +530,29 @@ export const AuthorizationSheet: React.FC<AuthorizationSheetProps> = ({
                   Beneficiary: <span className="text-[var(--rupyo-text)] font-medium">{beneficiaryName}</span>
                 </p>
               )}
+              <div className="space-y-2.5 pt-2">
+                <label className="text-sm font-medium text-[var(--rupyo-text)] flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-2">
+                    <Lock className="w-4 h-4 text-[var(--rupyo-muted)]" />
+                    <span>Enter 4-Digit RUPYO MPIN</span>
+                  </span>
+                  {state.demoVaultActive && (
+                    <span className="text-[11px] font-medium text-[var(--rupyo-muted)] tabular-nums">
+                      Demo Vault: 0000
+                    </span>
+                  )}
+                </label>
+                <PinInput
+                  length={4}
+                  value={mpin}
+                  onChange={(next) => {
+                    setMpin(next);
+                    if (error) setError('');
+                  }}
+                  masked
+                  label="4-digit MPIN"
+                />
+              </div>
               <label className="flex items-start gap-2.5 text-xs text-[var(--rupyo-muted)] cursor-pointer pt-1">
                 <input
                   type="checkbox"
@@ -501,7 +570,7 @@ export const AuthorizationSheet: React.FC<AuthorizationSheetProps> = ({
 
             <button
               type="button"
-              disabled={busy || !nbConfirmed}
+              disabled={busy || !nbConfirmed || mpin.length !== 4}
               onClick={handleNetBankingAuthorize}
               className="w-full btn-primary disabled:opacity-45"
             >
