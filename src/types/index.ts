@@ -15,7 +15,8 @@ export type SubRoute =
   | { view: 'notification-settings' }
   | { view: 'credit-builder' }
   | { view: 'autopay' }
-  | { view: 'merchants' };
+  | { view: 'merchants' }
+  | { view: 'privacy-consent' };
 
 export type OnboardingStep =
   | 'SCR-01' // Splash
@@ -342,6 +343,8 @@ export interface RyoAiMessage {
   groundedSource?: string;
   engine?: 'gemini' | 'grounded_fallback';
   category?: 'education' | 'factual_summary';
+  unavailable?: boolean;
+  errorCode?: 'unconfigured' | 'timeout' | 'upstream_error' | 'empty_response';
 }
 
 export interface DuesReadinessReport {
@@ -518,6 +521,33 @@ export interface AppState {
   themeMode: ThemeMode;
   language: LanguageMode;
   demoVaultActive?: boolean;
+  demoVaultLastResetAt?: number;
+  demoVaultResetIntervalHours?: number;
+  demoVaultNextResetAt?: number;
+  emailDeliveryConfigured?: boolean;
+  coinRewardSummary?: {
+    dailyCap: number;
+    monthlyCap: number;
+    dailyEarned: number;
+    monthlyEarned: number;
+    dailyRemaining: number;
+    monthlyRemaining: number;
+    recentLedger: Array<{
+      id: string;
+      activityType: string;
+      coins: number;
+      direction: 'credit' | 'debit';
+      description: string;
+      transactionId: string | null;
+      createdAt: number;
+    }>;
+  };
+  consentHistory?: Array<{
+    id: string;
+    permissionKey: string;
+    granted: boolean;
+    changedAt: number;
+  }>;
   biometricPaymentLimit?: number;
   mpinChangedAt?: number | null;
   supportEmailConfigured?: boolean;

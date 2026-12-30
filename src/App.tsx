@@ -17,6 +17,7 @@ import { PayScreen } from './screens/pay/PayScreen';
 import { NotificationsScreen } from './screens/profile/NotificationsScreen';
 import { NotificationSettingsScreen } from './screens/profile/NotificationSettingsScreen';
 import { BankAccountsScreen } from './screens/profile/BankAccountsScreen';
+import { PrivacyConsentScreen } from './screens/profile/PrivacyConsentScreen';
 import { ProfileScreen } from './screens/profile/ProfileScreen';
 import { SupportChatScreen } from './screens/profile/SupportChatScreen';
 import { SupportScreen } from './screens/profile/SupportScreen';
@@ -43,6 +44,7 @@ const RupyoShell: React.FC = () => {
     if (subRoute.view === 'support') return <SupportScreen />;
     if (subRoute.view === 'support-chat') return <SupportChatScreen initialTicketId={subRoute.ticketId} />;
     if (subRoute.view === 'bank-accounts') return <BankAccountsScreen />;
+    if (subRoute.view === 'privacy-consent') return <PrivacyConsentScreen />;
 
     switch (activeTab) {
       case 'home':

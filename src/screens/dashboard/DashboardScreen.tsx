@@ -627,7 +627,7 @@ export const DashboardScreen: React.FC = () => {
             <ChevronRight className="w-4 h-4 text-[var(--rupyo-muted)] shrink-0" />
           </button>
         ) : (
-          <div className="flex gap-3 overflow-x-auto no-scrollbar snap-x snap-mandatory -mx-5 px-5 pb-1">
+          <div className="flex gap-3 overflow-x-auto no-scrollbar snap-x snap-mandatory scroll-px-5 -mx-5 px-5 pb-1.5">
             {state.linkedCards.map((card) => {
               const isPaid = card.currentDue === 0;
               const isOverdue = card.dueStatus === 'OVERDUE' || card.dueStatus === 'DUE_TODAY';
@@ -636,9 +636,9 @@ export const DashboardScreen: React.FC = () => {
                   key={card.id}
                   type="button"
                   onClick={() => openRoute({ view: 'card-detail', cardId: card.id }, 'cards')}
-                  className={`snap-start shrink-0 w-[216px] rounded-[16px] p-3.5 bg-gradient-to-br card-metal-sheen border text-left text-[#F5F3EF] space-y-4 shadow-[0_8px_22px_rgba(0,0,0,0.22)] active:scale-[0.985] transition-transform ${getCardMetalFinish(
-                    card
-                  )}`}
+                  className={`snap-start shrink-0 w-[216px] rounded-[16px] p-3.5 bg-gradient-to-br card-metal-sheen border text-left text-[#F5F3EF] space-y-4 shadow-[0_8px_22px_rgba(0,0,0,0.22)] active:scale-[0.985] transition-all duration-300 ${
+                    card.cardFrozen ? 'brightness-75 saturate-50' : ''
+                  } ${getCardMetalFinish(card)}`}
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
@@ -678,6 +678,7 @@ export const DashboardScreen: React.FC = () => {
                 </button>
               );
             })}
+            <div aria-hidden="true" className="shrink-0 w-2" />
           </div>
         )}
       </section>

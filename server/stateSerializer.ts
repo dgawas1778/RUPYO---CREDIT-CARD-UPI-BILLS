@@ -21,6 +21,9 @@ import {
   getUpiLookupProvider,
   resolveUserCreditScore,
 } from './integrations.ts';
+import { DEMO_VAULT_MOBILE, getDemoVaultMeta } from './db.ts';
+import { isTransactionalEmailConfigured } from './emailService.ts';
+import { getCoinRewardSummary } from './rewardService.ts';
 
 export function buildClientState(db: Database.Database, userId: string) {
   const user = db.prepare(`SELECT * FROM users WHERE id = ?`).get(userId) as {
@@ -244,10 +247,37 @@ export function buildClientState(db: Database.Database, userId: string) {
   const totalCardLimit = cardRows.reduce((s, c) => s + c.credit_limit, 0);
   const aggUtil = totalCardLimit > 0 ? Math.max(1, Math.round((totalCardDue / totalCardLimit) * 100)) : 0;
 
+  const isDemoVaultUser = isDemoModeEnabled() && user.mobile === DEMO_VAULT_MOBILE;
+  const demoMeta = isDemoVaultUser ? getDemoVaultMeta(db) : null;
+  const consentHistoryRows = db
+    .prepare(
+      `SELECT id, permission_key, granted, changed_at
+       FROM consent_history
+       WHERE user_id = ?
+       ORDER BY changed_at DESC
+       LIMIT 30`
+    )
+    .all(userId) as Array<{ id: string; permission_key: string; granted: number; changed_at: number }>;
+
   return {
     themeMode: user.theme_mode,
     language: user.preferred_language,
-    demoVaultActive: isDemoModeEnabled() && user.mobile === '9820451930',
+    demoVaultActive: isDemoVaultUser,
+    ...(demoMeta
+      ? {
+          demoVaultLastResetAt: demoMeta.lastResetAt,
+          demoVaultResetIntervalHours: demoMeta.intervalHours,
+          demoVaultNextResetAt: demoMeta.nextResetAt,
+        }
+      : {}),
+    emailDeliveryConfigured: isTransactionalEmailConfigured(),
+    coinRewardSummary: getCoinRewardSummary(db, userId),
+    consentHistory: consentHistoryRows.map((c) => ({
+      id: c.id,
+      permissionKey: c.permission_key,
+      granted: Boolean(c.granted),
+      changedAt: c.changed_at,
+    })),
     biometricPaymentLimit: BIOMETRIC_PAYMENT_LIMIT_RUPEES,
     mpinChangedAt: user.mpin_changed_at ?? null,
     supportEmailConfigured: Boolean((process.env.SUPPORT_EMAIL || '').trim()),

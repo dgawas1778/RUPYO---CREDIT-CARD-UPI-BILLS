@@ -4,7 +4,6 @@ import {
   Camera,
   CheckCircle2,
   ChevronRight,
-  Download,
   FileText,
   Fingerprint,
   Globe,
@@ -14,7 +13,6 @@ import {
   Lock,
   LogOut,
   Mail,
-  MessageSquareText,
   Moon,
   Pencil,
   Shield,
@@ -24,6 +22,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { BottomSheet } from '../../components/common/BottomSheet';
+import { EmailReportModal } from '../../components/common/EmailReportModal';
 import { MpinFlowSheet } from '../../components/common/MpinFlowSheet';
 import { NeoCard } from '../../components/common/NeoCard';
 import { PinInput } from '../../components/common/PinInput';
@@ -62,7 +61,6 @@ export const ProfileScreen: React.FC = () => {
   } = useApp();
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const privacySectionRef = useRef<HTMLElement | null>(null);
 
   const [mpinModalOpen, setMpinModalOpen] = useState(false);
   const [mpinInitialMode, setMpinInitialMode] = useState<'change' | 'forgot'>('change');
@@ -89,8 +87,8 @@ export const ProfileScreen: React.FC = () => {
   const [emailOtpBusy, setEmailOtpBusy] = useState(false);
   const [emailResendTimer, setEmailResendTimer] = useState(0);
 
-  // Data export & retention-safe account deletion
-  const [exportBusy, setExportBusy] = useState(false);
+  // Data export email delivery & retention-safe account deletion
+  const [exportEmailOpen, setExportEmailOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteMpin, setDeleteMpin] = useState('');
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
@@ -252,26 +250,8 @@ export const ProfileScreen: React.FC = () => {
     showToast('Biometric authorization disabled', 'amber');
   };
 
-  const handleDownloadData = async () => {
-    if (exportBusy) return;
-    setExportBusy(true);
-    try {
-      const data = await authService.exportMyData();
-      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = 'rupyo-my-data.json';
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-      showToast('Data export downloaded', 'emerald');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to export account data', 'crimson');
-    } finally {
-      setExportBusy(false);
-    }
+  const handleOpenDataExport = () => {
+    setExportEmailOpen(true);
   };
 
   const handleDeleteAccount = async () => {
@@ -302,27 +282,6 @@ export const ProfileScreen: React.FC = () => {
   };
 
   const biometricLimit = state.biometricPaymentLimit ?? 5000;
-
-  const privacyRows = [
-    {
-      key: 'smsParsing' as const,
-      icon: MessageSquareText,
-      title: 'Statement & SMS Parsing',
-      desc: 'Analyse transactions and identify unusual activity.',
-    },
-    {
-      key: 'cameraAccess' as const,
-      icon: Camera,
-      title: 'Camera QR Scanning',
-      desc: 'Allow camera access for QR payments.',
-    },
-    {
-      key: 'bureauSoftInquiry' as const,
-      icon: ShieldCheck,
-      title: 'Monthly Bureau Soft Refresh',
-      desc: 'Refresh eligible credit information with consent.',
-    },
-  ];
 
   const infoSheetContent: Record<InfoDocKey, { title: string; subtitle: string; paragraphs: string[] }> = {
     about: {
@@ -423,15 +382,15 @@ export const ProfileScreen: React.FC = () => {
             </div>
           </div>
 
-          {/* Separate Email block */}
+          {/* Separate Email block with compact distinct Edit control */}
           <div className="p-3 rounded-xl neo-inset space-y-2.5">
-            <div className="flex items-start justify-between gap-2">
+            <div className="flex items-start justify-between gap-2.5">
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-1.5 text-[11px] text-[var(--rupyo-muted)]">
                   <Mail className="w-3.5 h-3.5 shrink-0" />
                   <span>Email Address</span>
                 </div>
-                <p className="text-xs font-medium text-[var(--rupyo-text)] truncate mt-0.5">
+                <p className="text-xs font-medium text-[var(--rupyo-text)] truncate mt-0.5 pr-1">
                   {state.userProfile.email || 'Not provided'}
                 </p>
               </div>
@@ -449,28 +408,29 @@ export const ProfileScreen: React.FC = () => {
               </span>
             </div>
 
-            <div className="flex gap-2">
+            <div className="flex items-center gap-2">
               {emailStatus !== 'Verified' && state.userProfile.email && (
                 <button
                   type="button"
                   disabled={emailOtpBusy}
                   onClick={() => void handleRequestEmailOtp()}
-                  className="flex-1 min-h-[38px] px-3 rounded-lg btn-primary text-xs font-semibold disabled:opacity-50"
+                  className="flex-1 min-h-[40px] px-3 rounded-xl btn-primary text-xs font-semibold disabled:opacity-50"
                 >
-                  {emailOtpBusy ? 'Sending...' : 'Verify Email'}
+                  {emailOtpBusy ? t(state.language, 'loading') : t(state.language, 'verifyEmail')}
                 </button>
               )}
               <button
                 type="button"
+                aria-label="Edit email address"
                 onClick={() => {
                   setDraftEmail(state.userProfile.email);
                   setEmailEditError('');
                   setEmailEditOpen(true);
                 }}
-                className="min-h-[38px] px-3 rounded-lg bg-[var(--rupyo-surface)] border border-[var(--rupyo-border)] text-xs font-medium text-[var(--rupyo-text)] flex items-center justify-center gap-1.5"
+                className="min-h-[40px] min-w-[74px] px-3 rounded-xl bg-[var(--rupyo-surface)] border border-[var(--rupyo-accent)]/35 hover:border-[var(--rupyo-accent)] text-xs font-medium text-[var(--rupyo-accent)] inline-flex items-center justify-center gap-1.5 shrink-0 transition-colors ml-auto"
               >
-                <Pencil className="w-3.5 h-3.5 text-[var(--rupyo-muted)]" />
-                <span>Edit Email</span>
+                <Pencil className="w-3.5 h-3.5" strokeWidth={1.8} />
+                <span>{t(state.language, 'edit')}</span>
               </button>
             </div>
           </div>
@@ -687,53 +647,7 @@ export const ProfileScreen: React.FC = () => {
         </NeoCard>
       </section>
 
-      {/* 5. Privacy & Permissions */}
-      <section ref={privacySectionRef} id="privacy-consent-section" className="space-y-2.5 scroll-mt-4">
-        <h2 className="rupyo-label px-0.5">Privacy &amp; Permissions</h2>
-        <NeoCard className="p-4 space-y-2.5">
-          <p className="text-xs text-[var(--rupyo-muted)]">
-            Control how RUPYO accesses your data and device permissions.
-          </p>
-          {privacyRows.map((row) => {
-            const Icon = row.icon;
-            const enabled = state.consentPreferences[row.key];
-            return (
-              <div
-                key={row.key}
-                className="py-2.5 border-b border-[var(--rupyo-border)] last:border-0 flex items-center justify-between gap-3"
-              >
-                <div className="flex items-start gap-2.5 min-w-0">
-                  <Icon className="w-4 h-4 text-[var(--rupyo-muted)] mt-0.5 shrink-0" strokeWidth={1.65} />
-                  <div className="min-w-0">
-                    <p className="text-sm font-medium text-[var(--rupyo-text)]">{row.title}</p>
-                    <p className="text-xs text-[var(--rupyo-muted)]">{row.desc}</p>
-                    {row.key === 'bureauSoftInquiry' && state.creditScoreSource !== 'live' && (
-                      <p className="text-[11px] text-[var(--rupyo-muted)] mt-0.5">
-                        Scores shown are illustrative demo figures; your preference is saved.
-                      </p>
-                    )}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={enabled}
-                  aria-label={row.title}
-                  onClick={() => {
-                    void toggleConsent(row.key);
-                    showToast(`${row.title} ${enabled ? 'revoked' : 'granted'}`, enabled ? 'amber' : 'emerald');
-                  }}
-                  className={`min-w-[48px] min-h-[28px] p-1 rounded-full transition-colors flex items-center shrink-0 ${
-                    enabled ? 'bg-[var(--rupyo-success)] justify-end' : 'bg-[var(--rupyo-border-strong)] justify-start'
-                  }`}
-                >
-                  <span className="w-5 h-5 rounded-full bg-white shadow" />
-                </button>
-              </div>
-            );
-          })}
-        </NeoCard>
-      </section>
+
 
       {/* 6. Preferences (Theme & Language) */}
       <section className="space-y-2.5">
@@ -826,14 +740,13 @@ export const ProfileScreen: React.FC = () => {
         <NeoCard className="p-2 divide-y divide-[var(--rupyo-border)]">
           <button
             type="button"
-            disabled={exportBusy}
-            onClick={() => void handleDownloadData()}
-            className="w-full min-h-[48px] px-2.5 flex items-center justify-between text-left hover:bg-[var(--rupyo-surface-hover)] rounded-xl transition-colors disabled:opacity-50"
+            onClick={handleOpenDataExport}
+            className="w-full min-h-[48px] px-2.5 flex items-center justify-between text-left hover:bg-[var(--rupyo-surface-hover)] rounded-xl transition-colors"
           >
             <div className="flex items-center gap-3">
-              <Download className="w-4 h-4 text-[var(--rupyo-text-secondary)]" strokeWidth={1.65} />
+              <Mail className="w-4 h-4 text-[var(--rupyo-accent)]" strokeWidth={1.65} />
               <span className="text-sm font-medium text-[var(--rupyo-text)]">
-                {exportBusy ? 'Preparing export...' : 'Download My Data'}
+                {t(state.language, 'emailMyData')}
               </span>
             </div>
             <ChevronRight className="w-4 h-4 text-[var(--rupyo-muted)]" />
@@ -841,12 +754,14 @@ export const ProfileScreen: React.FC = () => {
 
           <button
             type="button"
-            onClick={() => privacySectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+            onClick={() => openRoute({ view: 'privacy-consent' })}
             className="w-full min-h-[48px] px-2.5 flex items-center justify-between text-left hover:bg-[var(--rupyo-surface-hover)] rounded-xl transition-colors"
           >
             <div className="flex items-center gap-3">
               <Shield className="w-4 h-4 text-[var(--rupyo-text-secondary)]" strokeWidth={1.65} />
-              <span className="text-sm font-medium text-[var(--rupyo-text)]">Manage Privacy Consent</span>
+              <span className="text-sm font-medium text-[var(--rupyo-text)]">
+                {t(state.language, 'managePrivacyConsent')}
+              </span>
             </div>
             <ChevronRight className="w-4 h-4 text-[var(--rupyo-muted)]" />
           </button>
@@ -915,8 +830,28 @@ export const ProfileScreen: React.FC = () => {
             <span className="text-[var(--rupyo-muted)]">Application Version</span>
             <span className="font-mono-tabular font-medium text-[var(--rupyo-text)]">{APP_VERSION}</span>
           </div>
+          {state.demoVaultActive && state.demoVaultLastResetAt && (
+            <div className="min-h-[46px] px-2.5 flex items-center justify-between gap-2 text-xs">
+              <span className="text-[var(--rupyo-muted)]">
+                {t(state.language, 'demoVaultLastReset')}
+              </span>
+              <span className="font-mono-tabular text-[11px] text-[var(--rupyo-text-secondary)] text-right">
+                {new Date(state.demoVaultLastResetAt).toLocaleString(
+                  state.language === 'hi' ? 'hi-IN' : 'en-IN',
+                  { dateStyle: 'short', timeStyle: 'short' }
+                )}{' '}
+                · {state.demoVaultResetIntervalHours ?? 24}h
+              </span>
+            </div>
+          )}
         </NeoCard>
       </section>
+
+      <EmailReportModal
+        open={exportEmailOpen}
+        onClose={() => setExportEmailOpen(false)}
+        docType="data-export"
+      />
 
       {/* 10. Sign Out */}
       <section className="space-y-2.5 pt-1">

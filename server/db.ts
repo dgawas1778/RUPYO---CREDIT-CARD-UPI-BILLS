@@ -31,6 +31,7 @@ export function getDb(): Database.Database {
   db.pragma('foreign_keys = ON');
   initializeSchema(db);
   seedDefaultUserIfNeeded(db);
+  ensureDemoVaultFresh(db);
   dbInstance = db;
   return db;
 }
@@ -623,6 +624,199 @@ function initializeSchema(db: Database.Database): void {
     });
     migrateV4();
   }
+
+  if (currentVersion < 5) {
+    const migrateV5 = db.transaction(() => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS app_meta (
+          key TEXT PRIMARY KEY,
+          value TEXT NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS reward_ledger (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          transaction_id TEXT UNIQUE,
+          activity_type TEXT NOT NULL,
+          coins INTEGER NOT NULL,
+          direction TEXT NOT NULL,
+          description TEXT NOT NULL,
+          day_key TEXT NOT NULL,
+          month_key TEXT NOT NULL,
+          created_at INTEGER NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_reward_ledger_user_day
+          ON reward_ledger(user_id, day_key, activity_type);
+        CREATE INDEX IF NOT EXISTS idx_reward_ledger_user_month
+          ON reward_ledger(user_id, month_key);
+
+        CREATE TABLE IF NOT EXISTS consent_history (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          permission_key TEXT NOT NULL,
+          granted INTEGER NOT NULL,
+          changed_at INTEGER NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_consent_history_user_time
+          ON consent_history(user_id, changed_at DESC);
+
+        CREATE TABLE IF NOT EXISTS document_exports (
+          token_hash TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          doc_type TEXT NOT NULL,
+          filename TEXT NOT NULL,
+          content_type TEXT NOT NULL,
+          payload_text TEXT NOT NULL,
+          expires_at INTEGER NOT NULL,
+          used_at INTEGER,
+          created_at INTEGER NOT NULL
+        );
+      `);
+
+      const now = Date.now();
+      const defaultHours = resolveConfiguredDemoResetHours();
+      db.prepare(
+        `INSERT OR IGNORE INTO app_meta (key, value, updated_at) VALUES ('demo_vault_last_reset_at', ?, ?)`
+      ).run(String(now), now);
+      db.prepare(
+        `INSERT OR IGNORE INTO app_meta (key, value, updated_at) VALUES ('demo_vault_reset_interval_hours', ?, ?)`
+      ).run(String(defaultHours), now);
+
+      db.pragma('user_version = 5');
+    });
+    migrateV5();
+  }
+}
+
+export const DEMO_VAULT_MOBILE = '9820451930';
+export const DEMO_VAULT_USER_ID = 'usr-aarav';
+
+function resolveConfiguredDemoResetHours(): number {
+  const envRaw = Number(process.env.DEMO_VAULT_RESET_HOURS);
+  if (Number.isFinite(envRaw) && envRaw >= 1 && envRaw <= 720) {
+    return Math.round(envRaw);
+  }
+  return 24;
+}
+
+export function getDemoVaultMeta(db: Database.Database): {
+  lastResetAt: number;
+  intervalHours: number;
+  nextResetAt: number;
+} {
+  const lastRow = db.prepare(`SELECT value FROM app_meta WHERE key = 'demo_vault_last_reset_at'`).get() as
+    | { value: string }
+    | undefined;
+  const intervalRow = db
+    .prepare(`SELECT value FROM app_meta WHERE key = 'demo_vault_reset_interval_hours'`)
+    .get() as { value: string } | undefined;
+  const envHours = Number(process.env.DEMO_VAULT_RESET_HOURS);
+  const intervalHours =
+    Number.isFinite(envHours) && envHours >= 1 && envHours <= 720
+      ? Math.round(envHours)
+      : Number(intervalRow?.value) >= 1
+      ? Number(intervalRow?.value)
+      : 24;
+  const lastResetAt = Number(lastRow?.value) > 0 ? Number(lastRow?.value) : Date.now();
+  return {
+    lastResetAt,
+    intervalHours,
+    nextResetAt: lastResetAt + intervalHours * 60 * 60 * 1000,
+  };
+}
+
+/**
+ * Resets strictly the Demo Vault account (9820451930 / usr-aarav).
+ * Never alters any registered user accounts, credentials, preferences, or records.
+ */
+export function resetDemoVaultAccount(
+  db: Database.Database,
+  options: { preserveSessions?: boolean } = {}
+): { resetPerformed: boolean; lastResetAt: number } {
+  const now = Date.now();
+  const demoUser = db
+    .prepare(`SELECT id, mobile, full_name, email, pan_encrypted, cibil_score FROM users WHERE mobile = ?`)
+    .get(DEMO_VAULT_MOBILE) as
+    | { id: string; mobile: string; full_name: string; email: string; pan_encrypted: string; cibil_score: number }
+    | undefined;
+
+  if (!demoUser || demoUser.id !== DEMO_VAULT_USER_ID) {
+    return { resetPerformed: false, lastResetAt: getDemoVaultMeta(db).lastResetAt };
+  }
+
+  let pan = 'ABCPK4821M';
+  try {
+    pan = decryptSensitive(demoUser.pan_encrypted);
+  } catch {
+    pan = 'ABCPK4821M';
+  }
+
+  const savedSessions = options.preserveSessions
+    ? (db
+        .prepare(
+          `SELECT id, user_id, token_hash, device, location, last_active, expires_at, revoked
+           FROM auth_sessions WHERE user_id = ? AND revoked = 0 AND expires_at > ?`
+        )
+        .all(DEMO_VAULT_USER_ID, now) as Array<any>)
+    : [];
+
+  const doReset = db.transaction(() => {
+    db.prepare(`DELETE FROM idempotency_keys WHERE user_id = ?`).run(DEMO_VAULT_USER_ID);
+    db.prepare(`DELETE FROM users WHERE id = ? AND mobile = ?`).run(DEMO_VAULT_USER_ID, DEMO_VAULT_MOBILE);
+    seedUserAccount(db, {
+      userId: DEMO_VAULT_USER_ID,
+      mobile: DEMO_VAULT_MOBILE,
+      fullName: 'Aarav Kulkarni',
+      email: 'aarav.kulkarni@example.in',
+      pan,
+      mpin: '2580',
+      cibilScore:
+        demoUser.cibil_score >= 300 && demoUser.cibil_score <= 900
+          ? demoUser.cibil_score
+          : DEFAULT_DEMO_ELIGIBLE_SCORE,
+    });
+    if (savedSessions.length > 0) {
+      const restore = db.prepare(
+        `INSERT OR IGNORE INTO auth_sessions (id, user_id, token_hash, device, location, last_active, expires_at, revoked)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const s of savedSessions) {
+        restore.run(s.id, s.user_id, s.token_hash, s.device, s.location, s.last_active, s.expires_at, s.revoked);
+      }
+    }
+    const intervalHours = resolveConfiguredDemoResetHours();
+    db.prepare(
+      `INSERT INTO app_meta (key, value, updated_at) VALUES ('demo_vault_last_reset_at', ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+    ).run(String(now), now);
+    db.prepare(
+      `INSERT INTO app_meta (key, value, updated_at) VALUES ('demo_vault_reset_interval_hours', ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+    ).run(String(intervalHours), now);
+  });
+
+  doReset();
+  return { resetPerformed: true, lastResetAt: now };
+}
+
+/**
+ * Checks if the Demo Vault reset interval has elapsed and performs an isolated reset if due.
+ * Safe to invoke on startup, periodic background timer, and Demo Vault requests.
+ */
+export function ensureDemoVaultFresh(db: Database.Database): {
+  resetPerformed: boolean;
+  lastResetAt: number;
+  intervalHours: number;
+} {
+  const meta = getDemoVaultMeta(db);
+  if (Date.now() >= meta.nextResetAt) {
+    const res = resetDemoVaultAccount(db, { preserveSessions: false });
+    return { resetPerformed: res.resetPerformed, lastResetAt: res.lastResetAt, intervalHours: meta.intervalHours };
+  }
+  return { resetPerformed: false, lastResetAt: meta.lastResetAt, intervalHours: meta.intervalHours };
 }
 
 export function seedDefaultUserIfNeeded(db: Database.Database): void {

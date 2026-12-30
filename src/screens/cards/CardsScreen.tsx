@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { motion } from 'motion/react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -51,6 +52,7 @@ import { apiFetch } from '../../services/apiClient';
 import { authService } from '../../services/authService';
 import { FetchedBill, paymentService } from '../../services/paymentService';
 import { BillCategory, CreditCard } from '../../types';
+import { t } from '../../utils/i18n';
 import {
   BILL_CATEGORY_FIELDS,
   formatBillDueDate,
@@ -1052,12 +1054,23 @@ export const CardsScreen: React.FC = () => {
           </div>
         </div>
 
-        {/* Matte Metallic Card Visual with Eye Toggle for Synthetic Number & CVV */}
-        <div
-          className={`rounded-3xl p-5 bg-gradient-to-br card-metal-sheen border shadow-[0_14px_34px_rgba(0,0,0,0.28)] space-y-5 text-[#F5F3EF] ${getCardMetalFinish(
-            activeCard
-          )}`}
+        {/* Matte Metallic Card Visual with Freeze/Unfreeze Transition & Eye Toggle */}
+        <motion.div
+          animate={{
+            scale: activeCard.cardFrozen ? 0.985 : 1,
+            opacity: activeCard.cardFrozen ? 0.86 : 1,
+          }}
+          transition={{ duration: 0.28, ease: 'easeOut' }}
+          className={`relative rounded-3xl p-5 bg-gradient-to-br card-metal-sheen border shadow-[0_14px_34px_rgba(0,0,0,0.28)] space-y-5 text-[#F5F3EF] transition-[filter] duration-300 ${
+            activeCard.cardFrozen ? 'brightness-75 saturate-50 border-[#D6C28A]/30' : ''
+          } ${getCardMetalFinish(activeCard)}`}
         >
+          {activeCard.cardFrozen && (
+            <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#D6C28A] pb-1">
+              <Lock className="w-3.5 h-3.5" strokeWidth={1.8} />
+              <span>{t(state.language, 'cardFrozenLabel')} · {t(state.language, 'cardFrozenHint')}</span>
+            </div>
+          )}
           <div className="flex items-center justify-between">
             <span className="text-sm font-medium tracking-[0.02em]">{activeCard.bankName}</span>
             <div className="flex items-center gap-2">
@@ -1112,7 +1125,7 @@ export const CardsScreen: React.FC = () => {
               </p>
             </div>
           </div>
-        </div>
+        </motion.div>
 
         {activeCard.currentDue > 0 && (
           <button
@@ -1798,18 +1811,28 @@ export const CardsScreen: React.FC = () => {
             </div>
 
             <div className="grid grid-cols-2 gap-1.5">
-              {(['Personal Loan', 'Home Loan', 'Vehicle Loan', 'Education Loan'] as EmiLoanCategory[]).map((cat) => (
+              {(
+                [
+                  'Personal Loan',
+                  'Home Loan',
+                  'Vehicle Loan',
+                  'Loan Against Mutual Funds',
+                  'Education Loan',
+                ] as EmiLoanCategory[]
+              ).map((cat) => (
                 <button
                   key={cat}
                   type="button"
                   onClick={() => handleSelectEmiCategory(cat)}
                   className={`min-h-[38px] px-2.5 rounded-xl border text-xs font-medium transition-colors ${
+                    cat === 'Education Loan' ? 'col-span-2' : ''
+                  } ${
                     emiCategory === cat
                       ? 'bg-[var(--rupyo-surface)] border-[var(--rupyo-accent)] text-[var(--rupyo-text)]'
                       : 'bg-[var(--rupyo-inset)] border-[var(--rupyo-border)] text-[var(--rupyo-muted)]'
                   }`}
                 >
-                  {cat.replace(' Loan', '')}
+                  {cat === 'Loan Against Mutual Funds' ? 'Against Mutual Funds' : cat.replace(' Loan', '')}
                 </button>
               ))}
             </div>
@@ -1909,9 +1932,17 @@ export const CardsScreen: React.FC = () => {
                 </p>
               </div>
             </div>
-            <p className="text-[11px] text-[var(--rupyo-muted)]">
-              Indicative calculation only. Actual lender rates, fees, and EMI schedules may vary.
-            </p>
+            <div className="text-[11px] text-[var(--rupyo-muted)] space-y-1">
+              {activeEmiCfg.processingFeeLabel && (
+                <p>
+                  {t(state.language, 'processingFee')}:{' '}
+                  <span className="text-[var(--rupyo-text-secondary)] font-medium">
+                    {activeEmiCfg.processingFeeLabel}
+                  </span>
+                </p>
+              )}
+              <p>{t(state.language, 'indicativeDisclosure')}</p>
+            </div>
           </NeoCard>
         </div>
       )}

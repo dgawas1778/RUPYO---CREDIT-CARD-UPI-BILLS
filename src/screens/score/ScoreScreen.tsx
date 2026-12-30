@@ -3,14 +3,15 @@ import {
   ArrowLeft,
   CheckCircle2,
   Circle,
-  Download,
   FileText,
   Info,
+  Mail,
   RefreshCw,
   ShieldCheck,
   SlidersHorizontal,
 } from 'lucide-react';
 import { BottomSheet } from '../../components/common/BottomSheet';
+import { EmailReportModal } from '../../components/common/EmailReportModal';
 import { NeoCard } from '../../components/common/NeoCard';
 import { useApp } from '../../context/AppContext';
 import { BureauName } from '../../types';
@@ -89,10 +90,10 @@ export const ScoreScreen: React.FC = () => {
         <button
           type="button"
           onClick={() => setPdfPreviewOpen(true)}
-          className="min-h-[40px] px-3 rounded-xl bg-[var(--rupyo-surface)] border border-[var(--rupyo-border)] text-xs font-medium text-[var(--rupyo-text)] flex items-center gap-1.5 hover:border-[var(--rupyo-border-strong)]"
+          className="min-h-[40px] px-3 rounded-xl bg-[var(--rupyo-surface)] border border-[var(--rupyo-border)] text-xs font-medium text-[var(--rupyo-text)] flex items-center gap-1.5 hover:border-[var(--rupyo-accent)]/60 shrink-0"
         >
-          <Download className="w-3.5 h-3.5 text-[var(--rupyo-muted)]" />
-          <span>Report PDF</span>
+          <Mail className="w-3.5 h-3.5 text-[var(--rupyo-accent)]" />
+          <span>{t(state.language, 'emailReport')}</span>
         </button>
       </div>
 
@@ -412,42 +413,12 @@ export const ScoreScreen: React.FC = () => {
         </div>
       </NeoCard>
 
-      <BottomSheet
+      <EmailReportModal
         open={pdfPreviewOpen}
         onClose={() => setPdfPreviewOpen(false)}
-        title={`${report.bureau} Demo Summary`}
-        subtitle={`Simulated Educational Copy · Not Bureau-Verified`}
-      >
-        <div className="space-y-4">
-          <div className="p-4 rounded-2xl neo-inset space-y-2 text-xs">
-            <div className="flex items-center gap-2 text-[var(--rupyo-text)] font-semibold">
-              <FileText className="w-4 h-4 text-[var(--rupyo-accent)]" />
-              <span>RUPYO_{report.bureau}_Demo_Summary.pdf</span>
-            </div>
-            <p className="text-[var(--rupyo-muted)]">
-              Holder: {state.userProfile.fullName} · Demo Score: {report.score}/900 ({report.rating})
-            </p>
-            <p className="text-[var(--rupyo-muted)]">
-              Utilization: {report.factors.creditUtilization.value} · On-time record:{' '}
-              {report.factors.paymentHistory.value}
-            </p>
-            <p className="text-[11px] text-[var(--rupyo-muted)]">
-              Educational demonstration summary only — not an actual credit bureau report.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              setPdfPreviewOpen(false);
-              showToast(`Exported ${report.bureau} credit summary`, 'emerald');
-            }}
-            className="w-full btn-primary font-semibold text-sm flex items-center justify-center gap-2"
-          >
-            <Download className="w-4 h-4" />
-            <span>Download Credit Summary</span>
-          </button>
-        </div>
-      </BottomSheet>
+        docType="credit-report"
+        bureau={report.bureau}
+      />
     </div>
   );
 };

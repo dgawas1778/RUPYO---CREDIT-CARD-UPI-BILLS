@@ -17,12 +17,24 @@ import {
   deriveInternalMemberId,
 } from '../shared/demoScore.ts';
 import {
+  DEMO_VAULT_MOBILE,
+  ensureDemoVaultFresh,
   ensureServerlessDbReady,
   flushServerlessDbSnapshot,
   getDb,
+  resetDemoVaultAccount,
   seedPersonalizedUserAccount,
   seedUserAccount,
 } from './db.ts';
+import {
+  buildCreditReportHtml,
+  consumeTemporaryDocumentExport,
+  createTemporaryDocumentExport,
+  maskEmailForDisplay,
+  sendDocumentEmail,
+  type ExportDocType,
+} from './emailService.ts';
+import { awardControlledCoins, recordCoinRedemption } from './rewardService.ts';
 import {
   AUTOPAY_FREQUENCIES,
   BIOMETRIC_PAYMENT_LIMIT_PAISE,
@@ -43,8 +55,10 @@ import {
   deriveBankLabelFromVpa,
   fetchUserCreditScore,
   getBankBalanceDisclosure,
+  getCreditBureauProvider,
   maskUpiHandle,
   resolveUpiRecipient,
+  resolveUserCreditScore,
   verifyBankAccountOwnership,
 } from './integrations.ts';
 import {
@@ -96,7 +110,6 @@ const SESSION_TTL_MS = 1000 * 60 * 60 * 12; // 12 hours
 const MPIN_MAX_ATTEMPTS = 5;
 const MPIN_LOCKOUT_MS = 15 * 60 * 1000; // 15 minutes
 const MPIN_CHANGE_TICKET_TTL_MS = 10 * 60 * 1000; // 10 minutes
-const DEMO_VAULT_MOBILE = '9820451930';
 
 function isDemoVaultAccount(mobile: string): boolean {
   return isDemoModeEnabled() && mobile === DEMO_VAULT_MOBILE;
@@ -256,11 +269,15 @@ function requireAuth() {
     }
 
     const activeUser = db
-      .prepare(`SELECT id, deleted_at FROM users WHERE id = ?`)
-      .get(session.user_id) as { id: string; deleted_at: number | null } | undefined;
+      .prepare(`SELECT id, mobile, deleted_at FROM users WHERE id = ?`)
+      .get(session.user_id) as { id: string; mobile: string; deleted_at: number | null } | undefined;
     if (!activeUser || activeUser.deleted_at) {
       res.status(401).json({ error: 'Account is deactivated. Please sign in with an active account.' });
       return;
+    }
+
+    if (isDemoVaultAccount(activeUser.mobile)) {
+      ensureDemoVaultFresh(db);
     }
 
     db.prepare(`UPDATE auth_sessions SET last_active = 'Active now' WHERE id = ?`).run(session.id);
@@ -893,12 +910,31 @@ export function createApiApp() {
       db.prepare(`UPDATE users SET preferred_language = ? WHERE id = ?`).run(language, req.userId);
     }
     if (consentPreferences && typeof consentPreferences === 'object') {
+      const prevRow = db
+        .prepare(`SELECT consent_json FROM users WHERE id = ?`)
+        .get(req.userId) as { consent_json: string } | undefined;
+      let prevConsent: Record<string, boolean> = {};
+      try {
+        prevConsent = prevRow?.consent_json ? JSON.parse(prevRow.consent_json) : {};
+      } catch {
+        prevConsent = {};
+      }
       const safeConsent = {
         pushNotifications: Boolean(consentPreferences.pushNotifications),
         smsParsing: Boolean(consentPreferences.smsParsing),
         cameraAccess: Boolean(consentPreferences.cameraAccess),
         bureauSoftInquiry: Boolean(consentPreferences.bureauSoftInquiry),
       };
+      const now = Date.now();
+      const insertHist = db.prepare(
+        `INSERT INTO consent_history (id, user_id, permission_key, granted, changed_at)
+         VALUES (?, ?, ?, ?, ?)`
+      );
+      (Object.keys(safeConsent) as Array<keyof typeof safeConsent>).forEach((key) => {
+        if (Boolean(prevConsent[key]) !== safeConsent[key]) {
+          insertHist.run(`ch-${crypto.randomUUID().slice(0, 8)}`, req.userId, key, safeConsent[key] ? 1 : 0, now);
+        }
+      });
       db.prepare(`UPDATE users SET consent_json = ? WHERE id = ?`).run(JSON.stringify(safeConsent), req.userId);
     }
     if (notificationPreferences && typeof notificationPreferences === 'object') {
@@ -1933,6 +1969,20 @@ export function createApiApp() {
         );
       }
 
+      const coinResult = isPartnerSuccess
+        ? awardControlledCoins(db, {
+            userId,
+            activityType: 'partner_merchant',
+            amountRupees: amount,
+            transactionId: txnId,
+            description: `Partner UPI payment to ${recipientName}`,
+          })
+        : null;
+      const upiCoinsEarned = coinResult?.coinsAwarded ?? 0;
+      if (upiCoinsEarned > 0) {
+        db.prepare(`UPDATE transactions SET coins_earned = ? WHERE id = ?`).run(upiCoinsEarned, txnId);
+      }
+
       const payload = {
         transactionId: txnId,
         status: 'Success',
@@ -1940,11 +1990,16 @@ export function createApiApp() {
         referenceId: refId,
         timestamp: tsLabel,
         cashbackEarned: cashbackAmt,
-        coinsEarned: 0,
+        coinsEarned: upiCoinsEarned,
+        rewardNote: coinResult?.cappedReason,
         statusReason: simulated.reason,
         message:
-          cashbackAmt > 0
+          cashbackAmt > 0 && upiCoinsEarned > 0
+            ? `${simulated.reason} ₹${cashbackAmt} cashback & ${upiCoinsEarned} Coins credited.`
+            : cashbackAmt > 0
             ? `${simulated.reason} ₹${cashbackAmt} cashback credited.`
+            : upiCoinsEarned > 0
+            ? `${simulated.reason} +${upiCoinsEarned} Coins credited.`
             : simulated.reason,
       };
       if (idempotencyKey) {
@@ -2210,7 +2265,16 @@ export function createApiApp() {
 
       const cbEval = evaluateExactCashback(db, userId, { kind: 'bill', category, amount });
       const cashbackAmt = cbEval.eligible ? cbEval.amount : 0;
-      const coinsEarned = amount;
+      const rewardActivityType =
+        category === 'Credit Card' ? 'card_bill' : category === 'Loans' ? 'loan_emi' : 'utility_bill';
+      const coinResult = awardControlledCoins(db, {
+        userId,
+        activityType: rewardActivityType,
+        amountRupees: amount,
+        transactionId: txnId,
+        description: `${category} payment · ${billerName}`,
+      });
+      const coinsEarned = coinResult.coinsAwarded;
 
       db.prepare(`UPDATE bank_accounts SET ledger_balance = ledger_balance - ? WHERE id = ?`).run(amount, bank.id);
 
@@ -2273,11 +2337,9 @@ export function createApiApp() {
         idempotencyKey || null
       );
 
-      db.prepare(`UPDATE users SET rewards_balance = rewards_balance + ?, cashback_balance = cashback_balance + ? WHERE id = ?`).run(
-        coinsEarned,
-        cashbackAmt,
-        userId
-      );
+      if (cashbackAmt > 0) {
+        db.prepare(`UPDATE users SET cashback_balance = cashback_balance + ? WHERE id = ?`).run(cashbackAmt, userId);
+      }
 
       if (cashbackAmt > 0 && cbEval.campaignId) {
         const todayIso = getTodayIsoDate();
@@ -2306,11 +2368,18 @@ export function createApiApp() {
         timestamp: tsLabel,
         cashbackEarned: cashbackAmt,
         coinsEarned,
+        rewardNote: coinResult.cappedReason,
         statusReason: simulated.reason,
         message:
-          cashbackAmt > 0
+          cashbackAmt > 0 && coinsEarned > 0
             ? `${simulated.reason} +₹${cashbackAmt} cashback & ${coinsEarned.toLocaleString('en-IN')} Coins credited.`
-            : `${simulated.reason} +${coinsEarned.toLocaleString('en-IN')} Coins credited.`,
+            : cashbackAmt > 0
+            ? `${simulated.reason} +₹${cashbackAmt} cashback credited.`
+            : coinsEarned > 0
+            ? `${simulated.reason} +${coinsEarned.toLocaleString('en-IN')} Coins credited.`
+            : coinResult.cappedReason
+            ? `${simulated.reason} ${coinResult.cappedReason}`
+            : simulated.reason,
       };
       if (idempotencyKey) {
         db.prepare(`INSERT INTO idempotency_keys (key, user_id, response_json, created_at) VALUES (?, ?, ?, ?)`).run(
@@ -2422,16 +2491,33 @@ export function createApiApp() {
           ? evaluateExactCashback(db, userId, { kind: 'upi', vpa: vpaMatch, amount: txn.amount })
           : evaluateExactCashback(db, userId, { kind: 'bill', category: txn.category, amount: txn.amount });
       const cashbackAmt = cbEval.eligible ? cbEval.amount : 0;
-      const coinsAmt = txn.kind === 'UPI' ? 0 : txn.amount;
+      const pendingRewardActivity =
+        txn.kind === 'Card Bill'
+          ? 'card_bill'
+          : txn.kind === 'Loan EMI'
+          ? 'loan_emi'
+          : txn.kind === 'Utility Bill'
+          ? 'utility_bill'
+          : cbEval.merchantId
+          ? 'partner_merchant'
+          : null;
+      const coinResult = pendingRewardActivity
+        ? awardControlledCoins(db, {
+            userId,
+            activityType: pendingRewardActivity,
+            amountRupees: txn.amount,
+            transactionId: txn.id,
+            description: `Settled ${txn.kind} · ${txn.category}`,
+          })
+        : null;
+      const coinsAmt = coinResult?.coinsAwarded ?? 0;
 
       db.prepare(
         `UPDATE transactions SET status = 'Success', coins_earned = ?, cashback_earned = ?, failure_reason = ?, settle_after = NULL WHERE id = ?`
       ).run(coinsAmt, cashbackAmt, reason, txn.id);
-      db.prepare(`UPDATE users SET rewards_balance = rewards_balance + ?, cashback_balance = cashback_balance + ? WHERE id = ?`).run(
-        coinsAmt,
-        cashbackAmt,
-        userId
-      );
+      if (cashbackAmt > 0) {
+        db.prepare(`UPDATE users SET cashback_balance = cashback_balance + ? WHERE id = ?`).run(cashbackAmt, userId);
+      }
       if (cashbackAmt > 0 && cbEval.campaignId) {
         const todayIso = getTodayIsoDate();
         db.prepare(
@@ -2795,20 +2881,6 @@ export function createApiApp() {
     res.json({ ok: true, actionId, completed: Boolean(nextCompleted), state: buildClientState(db, userId) });
   });
 
-  // Helper: server-side weighted reward roll using configurable REWARD_PROBABILITY_TABLE
-  function rollWeightedReward() {
-    const totalWeight = REWARD_PROBABILITY_TABLE.reduce((sum, s) => sum + s.weight, 0);
-    const ticket = crypto.randomInt(0, totalWeight);
-    let cursor = 0;
-    for (let i = 0; i < REWARD_PROBABILITY_TABLE.length; i++) {
-      cursor += REWARD_PROBABILITY_TABLE[i].weight;
-      if (ticket < cursor) {
-        return { index: i, segment: REWARD_PROBABILITY_TABLE[i] };
-      }
-    }
-    return { index: 0, segment: REWARD_PROBABILITY_TABLE[0] };
-  }
-
   app.post('/api/rewards/spin', authMiddleware, (req: AuthedRequest, res) => {
     const db = req.db || getDb();
     const userId = req.userId!;
@@ -2824,16 +2896,25 @@ export function createApiApp() {
       if (user.last_spin_date === todayIso) {
         return { ok: false, error: 'Daily spin already used. Come back tomorrow.' };
       }
-      const { index: chosenIdx, segment: prize } = rollWeightedReward();
       const now = Date.now();
+      const spinRef = `spin:${userId}:${todayIso}`;
+      const awarded = awardControlledCoins(db, {
+        userId,
+        activityType: 'promo_spin',
+        amountRupees: 0,
+        transactionId: spinRef,
+        description: 'Daily Spin Wheel',
+      });
+      const chosenIdx = Math.min(awarded.outcomeIndex, REWARD_PROBABILITY_TABLE.length - 1);
+      const label = awarded.coinsAwarded > 0 ? `${awarded.coinsAwarded} RUPYO Coins` : awarded.outcomeLabel;
       db.prepare(
-        `UPDATE users SET spin_remaining = 0, last_spin_date = ?, rewards_balance = rewards_balance + ?, last_reward_label = ? WHERE id = ?`
-      ).run(todayIso, prize.coins, prize.label, userId);
+        `UPDATE users SET spin_remaining = 0, last_spin_date = ?, last_reward_label = ? WHERE id = ?`
+      ).run(todayIso, label, userId);
       db.prepare(
         `INSERT INTO reward_claims (id, user_id, reward_type, claim_date, outcome_label, coins_awarded, created_at)
          VALUES (?, ?, 'spin', ?, ?, ?, ?)`
-      ).run(`rc-${crypto.randomUUID().slice(0, 8)}`, userId, todayIso, prize.label, prize.coins, now);
-      if (prize.coins > 0) {
+      ).run(`rc-${crypto.randomUUID().slice(0, 8)}`, userId, todayIso, label, awarded.coinsAwarded, now);
+      if (awarded.coinsAwarded > 0) {
         db.prepare(
           `INSERT INTO transactions (
             id, user_id, title, subtitle, kind, category, amount, direction, status,
@@ -2842,14 +2923,19 @@ export function createApiApp() {
         ).run(
           `txn-${crypto.randomUUID().slice(0, 8)}`,
           userId,
-          `Daily Spin · ${prize.label}`,
-          prize.coins,
+          `Daily Spin · ${label}`,
+          awarded.coinsAwarded,
           now,
           `SPIN-${now.toString().slice(-6)}`,
-          prize.coins
+          awarded.coinsAwarded
         );
       }
-      return { ok: true, chosenIdx, prize: { id: prize.id, label: prize.label, coins: prize.coins } };
+      return {
+        ok: true,
+        chosenIdx,
+        rewardNote: awarded.cappedReason,
+        prize: { id: REWARD_PROBABILITY_TABLE[chosenIdx]?.id || 'seg-0', label, coins: awarded.coinsAwarded },
+      };
     })();
 
     if (!result.ok) {
@@ -2874,16 +2960,24 @@ export function createApiApp() {
       if (user.last_scratch_date === todayIso) {
         return { ok: false, error: 'Daily scratch card already claimed. Come back tomorrow.' };
       }
-      const { segment: prize } = rollWeightedReward();
       const now = Date.now();
+      const scratchRef = `scratch:${userId}:${todayIso}`;
+      const awarded = awardControlledCoins(db, {
+        userId,
+        activityType: 'promo_scratch',
+        amountRupees: 0,
+        transactionId: scratchRef,
+        description: 'Daily Scratch Card',
+      });
+      const label = awarded.coinsAwarded > 0 ? `${awarded.coinsAwarded} RUPYO Coins` : awarded.outcomeLabel;
       db.prepare(
-        `UPDATE users SET scratch_available = 0, last_scratch_date = ?, rewards_balance = rewards_balance + ?, last_reward_label = ? WHERE id = ?`
-      ).run(todayIso, prize.coins, prize.label, userId);
+        `UPDATE users SET scratch_available = 0, last_scratch_date = ?, last_reward_label = ? WHERE id = ?`
+      ).run(todayIso, label, userId);
       db.prepare(
         `INSERT INTO reward_claims (id, user_id, reward_type, claim_date, outcome_label, coins_awarded, created_at)
          VALUES (?, ?, 'scratch', ?, ?, ?, ?)`
-      ).run(`rc-${crypto.randomUUID().slice(0, 8)}`, userId, todayIso, prize.label, prize.coins, now);
-      if (prize.coins > 0) {
+      ).run(`rc-${crypto.randomUUID().slice(0, 8)}`, userId, todayIso, label, awarded.coinsAwarded, now);
+      if (awarded.coinsAwarded > 0) {
         db.prepare(
           `INSERT INTO transactions (
             id, user_id, title, subtitle, kind, category, amount, direction, status,
@@ -2892,14 +2986,14 @@ export function createApiApp() {
         ).run(
           `txn-${crypto.randomUUID().slice(0, 8)}`,
           userId,
-          `Daily Scratch · ${prize.label}`,
-          prize.coins,
+          `Daily Scratch · ${label}`,
+          awarded.coinsAwarded,
           now,
           `SCR-${now.toString().slice(-6)}`,
-          prize.coins
+          awarded.coinsAwarded
         );
       }
-      return { ok: true, coins: prize.coins, label: prize.label };
+      return { ok: true, coins: awarded.coinsAwarded, label, rewardNote: awarded.cappedReason };
     })();
 
     if (!result.ok) {
@@ -3207,15 +3301,22 @@ export function createApiApp() {
         return { ok: false, error: 'Insufficient RUPYO Coins for this voucher.' };
       }
       const now = Date.now();
+      const redeemTxnId = `txn-${crypto.randomUUID().slice(0, 8)}`;
       db.prepare(`UPDATE users SET rewards_balance = rewards_balance - ? WHERE id = ?`).run(voucher.coin_cost, userId);
       db.prepare(`UPDATE vouchers SET redeemed = 1 WHERE id = ?`).run(voucher.id);
+      recordCoinRedemption(db, {
+        userId,
+        coins: voucher.coin_cost,
+        description: `Redeemed ${voucher.brand} Voucher`,
+        transactionId: redeemTxnId,
+      });
       db.prepare(
         `INSERT INTO transactions (
           id, user_id, title, subtitle, kind, category, amount, direction, status,
           timestamp, created_at, reference_id, payment_source
         ) VALUES (?, ?, ?, ?, 'Reward', ?, ?, 'debit', 'Success', 'Just now', ?, ?, 'RUPYO Coins')`
       ).run(
-        `txn-${crypto.randomUUID().slice(0, 8)}`,
+        redeemTxnId,
         userId,
         `${voucher.brand} Voucher`,
         `Redeemed ${voucher.coin_cost.toLocaleString('en-IN')} Coins`,
@@ -3259,6 +3360,13 @@ export function createApiApp() {
       res.status(404).json({ error: 'User not found' });
       return;
     }
+    if (isDemoVaultAccount(user.mobile)) {
+      resetDemoVaultAccount(db, { preserveSessions: false });
+      const newToken = createAuthSession(db, userId, req);
+      res.json({ token: newToken, state: buildClientState(db, userId) });
+      return;
+    }
+
     let pan = 'ABCPK4821M';
     try {
       pan = decryptSensitive(user.pan_encrypted);
@@ -3280,6 +3388,239 @@ export function createApiApp() {
     });
     const newToken = createAuthSession(db, userId, req);
     res.json({ token: newToken, state: buildClientState(db, userId) });
+  });
+
+  // ============================================================================
+  // SERVER-SIDE EMAIL DELIVERY FOR CREDIT REPORTS & DATA EXPORTS
+  // ============================================================================
+  app.post('/api/reports/email', authMiddleware, rateLimit(8, 60_000), async (req: AuthedRequest, res) => {
+    const db = req.db || getDb();
+    const userId = req.userId!;
+    const docType: ExportDocType = req.body?.docType === 'data-export' ? 'data-export' : 'credit-report';
+    const bureauInput = String(req.body?.bureau || 'CIBIL');
+    const allowedBureaus = ['CIBIL', 'Experian', 'Equifax', 'CRIF High Mark'];
+    const selectedBureau = allowedBureaus.includes(bureauInput) ? bureauInput : 'CIBIL';
+
+    const user = db
+      .prepare(
+        `SELECT id, email, email_verified, full_name, mobile, pan_masked, kyc_verified, member_since, cibil_score
+         FROM users WHERE id = ? AND deleted_at IS NULL`
+      )
+      .get(userId) as
+      | {
+          id: string;
+          email: string;
+          email_verified: number;
+          full_name: string;
+          mobile: string;
+          pan_masked: string;
+          kyc_verified: number;
+          member_since: string;
+          cibil_score: number;
+        }
+      | undefined;
+
+    if (!user) {
+      res.status(404).json({ sent: false, error: 'Account not found.' });
+      return;
+    }
+
+    if (!user.email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(user.email) || !user.email_verified) {
+      res.status(400).json({
+        sent: false,
+        needsEmailVerification: true,
+        maskedEmail: user.email ? maskEmailForDisplay(user.email) : '',
+        error: 'Please add and verify your email address before requesting this report.',
+      });
+      return;
+    }
+
+    const state = buildClientState(db, userId);
+    if (!state) {
+      res.status(404).json({ sent: false, error: 'Account state unavailable.' });
+      return;
+    }
+
+    const generatedAt = new Date().toLocaleString('en-IN', {
+      dateStyle: 'medium',
+      timeStyle: 'short',
+      timeZone: 'Asia/Kolkata',
+    });
+    const baseUrl = (process.env.APP_URL || `${req.protocol}://${req.get('host') || 'localhost:3000'}`).replace(/\/$/, '');
+
+    if (docType === 'credit-report') {
+      const score = resolveUserCreditScore(user.id, user.cibil_score);
+      const bureauProvider = getCreditBureauProvider();
+      const report = state.bureauReports[selectedBureau as keyof typeof state.bureauReports] || state.bureauReports.CIBIL;
+      const htmlBodyWithoutUrl = buildCreditReportHtml({
+        fullName: user.full_name,
+        bureau: selectedBureau,
+        score,
+        rating: report.rating,
+        utilizationPct: report.factors.creditUtilization.pct,
+        onTimeStatus: report.factors.paymentHistory.value,
+        sourceMode: bureauProvider.mode,
+        generatedAt,
+      });
+
+      const { rawToken, expiresAt } = createTemporaryDocumentExport(db, {
+        userId,
+        docType,
+        filename: `rupyo-${selectedBureau.toLowerCase().replace(/\s+/g, '-')}-summary.html`,
+        contentType: 'text/html; charset=utf-8',
+        payloadText: htmlBodyWithoutUrl,
+      });
+      const downloadUrl = `${baseUrl}/api/reports/download/${rawToken}`;
+      const htmlBody = buildCreditReportHtml({
+        fullName: user.full_name,
+        bureau: selectedBureau,
+        score,
+        rating: report.rating,
+        utilizationPct: report.factors.creditUtilization.pct,
+        onTimeStatus: report.factors.paymentHistory.value,
+        sourceMode: bureauProvider.mode,
+        generatedAt,
+        downloadUrl,
+      });
+      const textBody = [
+        `RUPYO ${selectedBureau} Credit Summary`,
+        `Prepared for: ${user.full_name} (${generatedAt})`,
+        `${bureauProvider.mode === 'live' ? 'Credit Score' : 'Indicative Demo Score'}: ${score} / 900 (${report.rating})`,
+        `Utilization: ${report.factors.creditUtilization.pct}%`,
+        `Single-use link (expires in 15 min): ${downloadUrl}`,
+      ].join('\n');
+
+      const result = await sendDocumentEmail({
+        toEmail: user.email,
+        subject: `Your RUPYO ${selectedBureau} Credit Summary`,
+        htmlBody,
+        textBody,
+        attachmentFilename: `rupyo-${selectedBureau.toLowerCase().replace(/\s+/g, '-')}-summary.html`,
+        attachmentContent: htmlBodyWithoutUrl,
+        attachmentMimeType: 'text/html',
+      });
+      res.status(result.statusCode).json({
+        sent: result.sent,
+        providerConfigured: result.providerConfigured,
+        maskedEmail: result.maskedEmail,
+        docType,
+        expiresAt: result.sent ? expiresAt : undefined,
+        message: result.message,
+      });
+      return;
+    }
+
+    // Safe JSON personal data archive (never includes raw PAN, CVV, full card number, MPIN hash, OTP, or tokens)
+    const maskedMobile = user.mobile.length >= 4 ? `••••••${user.mobile.slice(-4)}` : '••••';
+    const supportTickets = db
+      .prepare(
+        `SELECT id, category, status, created_at, updated_at
+         FROM support_tickets WHERE user_id = ? ORDER BY created_at DESC`
+      )
+      .all(userId) as Array<any>;
+
+    const archiveJson = JSON.stringify(
+      {
+        exportedAt: new Date().toISOString(),
+        disclosure:
+          'Safe member data archive. Full PAN, full card numbers, CVVs, MPIN hashes, OTPs, and session tokens are never included.',
+        account: {
+          id: state.userProfile.id,
+          fullName: state.userProfile.fullName,
+          email: state.userProfile.email,
+          emailVerificationStatus: state.userProfile.emailVerificationStatus,
+          maskedMobile,
+          maskedPan: state.userProfile.pan,
+          kycVerified: state.userProfile.kycVerified,
+          memberSince: state.userProfile.memberSince,
+          cibilScoreSource: state.creditScoreSource,
+          cibilScore: state.userProfile.cibilScore,
+          preferredLanguage: state.language,
+          themeMode: state.themeMode,
+        },
+        consentPreferences: state.consentPreferences,
+        consentHistory: state.consentHistory || [],
+        notificationPreferences: state.notificationPreferences,
+        linkedCards: state.linkedCards.map((c) => ({
+          bankName: c.bankName,
+          cardName: c.cardName,
+          network: c.network,
+          lastFour: c.lastFour,
+          creditLimit: c.creditLimit,
+          currentDue: c.currentDue,
+          dueDate: c.dueDate,
+          autopayEnabled: c.autopayEnabled,
+          cardFrozen: c.cardFrozen,
+        })),
+        bankAccounts: state.bankAccounts.map((b) => ({
+          bankName: b.bankName,
+          nickname: b.nickname,
+          maskedAccount: b.maskedAccount,
+          ifsc: b.ifsc,
+          vpa: b.vpa,
+          accountType: b.accountType,
+          isPrimary: b.isPrimary,
+          verificationStatus: b.verificationStatus,
+        })),
+        utilityBills: state.utilityBills,
+        transactions: state.transactions,
+        rewardLedger: state.coinRewardSummary?.recentLedger || [],
+        autopayMandates: state.autopayMandates,
+        loanApplications: state.loanApplications,
+        supportTickets: supportTickets.map((t) => ({
+          id: t.id,
+          category: t.category,
+          status: t.status,
+          createdAt: t.created_at,
+          updatedAt: t.updated_at,
+        })),
+      },
+      null,
+      2
+    );
+
+    const { rawToken, expiresAt } = createTemporaryDocumentExport(db, {
+      userId,
+      docType: 'data-export',
+      filename: 'rupyo-my-data.json',
+      contentType: 'application/json; charset=utf-8',
+      payloadText: archiveJson,
+    });
+    const downloadUrl = `${baseUrl}/api/reports/download/${rawToken}`;
+    const htmlBody = `<!DOCTYPE html><html lang="en"><body style="margin:0;padding:24px;background:#0f0f10;color:#f5f3ef;font-family:Inter,Arial,sans-serif;"><div style="max-width:560px;margin:0 auto;background:#19191b;border:1px solid #2e2a21;border-radius:16px;padding:28px;"><p style="margin:0 0 6px;font-size:11px;letter-spacing:0.14em;color:#d6c28a;text-transform:uppercase;">RUPYO</p><h1 style="margin:0 0 8px;font-size:22px;">Your RUPYO Data Export</h1><p style="margin:0 0 18px;font-size:13px;color:#a5a097;">Generated on ${generatedAt}. Your safe JSON archive is attached to this email.</p><p style="margin:0 0 18px;"><a href="${downloadUrl}" style="display:inline-block;padding:12px 20px;background:#d6c28a;color:#121213;text-decoration:none;border-radius:10px;font-weight:600;font-size:13px;">Download Copy (Single-use · 15 min)</a></p><p style="margin:0;font-size:11px;color:#8c877f;">Full PAN, card numbers, CVVs, MPIN hashes, OTPs, and session tokens are never included.</p></div></body></html>`;
+    const textBody = `Your RUPYO Data Export (${generatedAt}) is attached. Single-use link (expires in 15 min): ${downloadUrl}`;
+
+    const result = await sendDocumentEmail({
+      toEmail: user.email,
+      subject: 'Your RUPYO Account Data Export',
+      htmlBody,
+      textBody,
+      attachmentFilename: 'rupyo-my-data.json',
+      attachmentContent: archiveJson,
+      attachmentMimeType: 'application/json',
+    });
+    res.status(result.statusCode).json({
+      sent: result.sent,
+      providerConfigured: result.providerConfigured,
+      maskedEmail: result.maskedEmail,
+      docType,
+      expiresAt: result.sent ? expiresAt : undefined,
+      message: result.message,
+    });
+  });
+
+  app.get('/api/reports/download/:token', (req, res) => {
+    const db = (req as AuthedRequest).db || getDb();
+    const out = consumeTemporaryDocumentExport(db, String(req.params.token || ''));
+    if (!out.ok) {
+      res.status(410).json({ error: out.error });
+      return;
+    }
+    res.setHeader('Content-Type', out.contentType);
+    res.setHeader('Content-Disposition', `attachment; filename="${out.filename}"`);
+    res.setHeader('Cache-Control', 'no-store, private');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.send(out.payloadText);
   });
 
   // ============================================================================

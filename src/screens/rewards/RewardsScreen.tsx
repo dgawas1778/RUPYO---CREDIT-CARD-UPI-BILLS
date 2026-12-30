@@ -209,6 +209,67 @@ export const RewardsScreen: React.FC = () => {
         </p>
       </NeoCard>
 
+      {state.coinRewardSummary && (
+        <NeoCard className="p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold text-[var(--rupyo-text)]">
+              {t(state.language, 'dailyCoinCap')}
+            </h2>
+            <span className="text-xs font-mono-tabular text-[var(--rupyo-accent)]">
+              {state.coinRewardSummary.dailyEarned}/{state.coinRewardSummary.dailyCap}
+            </span>
+          </div>
+          <div className="h-1.5 rounded-full bg-[var(--rupyo-inset)] overflow-hidden">
+            <div
+              className="h-full rounded-full bg-[var(--rupyo-accent)] transition-all duration-300"
+              style={{
+                width: `${Math.min(
+                  100,
+                  Math.round(
+                    (state.coinRewardSummary.dailyEarned / Math.max(1, state.coinRewardSummary.dailyCap)) * 100
+                  )
+                )}%`,
+              }}
+            />
+          </div>
+          <div className="flex items-center justify-between text-[11px] text-[var(--rupyo-muted)] tabular-nums">
+            <span>
+              {t(state.language, 'monthlyCoinCap')}: {state.coinRewardSummary.monthlyEarned}/
+              {state.coinRewardSummary.monthlyCap}
+            </span>
+            <span>
+              {state.coinRewardSummary.monthlyRemaining} {t(state.language, 'coinsRemaining')}
+            </span>
+          </div>
+          <p className="text-[11px] text-[var(--rupyo-muted)] leading-relaxed">
+            {t(state.language, 'rewardOddsNote')}
+          </p>
+          {state.coinRewardSummary.recentLedger.length > 0 && (
+            <div className="pt-2 border-t border-[var(--rupyo-border)] space-y-2">
+              <p className="text-[11px] font-medium text-[var(--rupyo-muted)]">
+                {t(state.language, 'recentCoinActivity')}
+              </p>
+              {state.coinRewardSummary.recentLedger.slice(0, 4).map((entry) => (
+                <div key={entry.id} className="flex items-center justify-between gap-2 text-xs">
+                  <span className="text-[var(--rupyo-text-secondary)] truncate">{entry.description}</span>
+                  <span
+                    className={`font-mono-tabular font-medium shrink-0 ${
+                      entry.direction === 'debit'
+                        ? 'text-[var(--rupyo-crimson)]'
+                        : entry.coins > 0
+                        ? 'text-[var(--rupyo-success)]'
+                        : 'text-[var(--rupyo-muted)]'
+                    }`}
+                  >
+                    {entry.direction === 'debit' ? `-${entry.coins}` : `+${entry.coins}`} C
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </NeoCard>
+      )}
+
       {/* 3. Compact Member Bonus Row (Opens Spin Wheel & Scratch Card in BottomSheet) */}
       <button
         type="button"

@@ -224,7 +224,12 @@ export const EXPANDED_DIRECTORY: DirectoryItem[] = [
   },
 ];
 
-export type EmiLoanCategory = 'Personal Loan' | 'Home Loan' | 'Vehicle Loan' | 'Education Loan';
+export type EmiLoanCategory =
+  | 'Personal Loan'
+  | 'Home Loan'
+  | 'Vehicle Loan'
+  | 'Loan Against Mutual Funds'
+  | 'Education Loan';
 
 export interface EmiCategoryConfig {
   id: EmiLoanCategory;
@@ -238,21 +243,27 @@ export interface EmiCategoryConfig {
   tenuresMonths: number[];
   defaultTenureMonths: number;
   rateRangeLabel: string;
+  processingFeeLabel: string;
 }
 
+/**
+ * Centralized source of truth for realistic Indian market indicative loan rates.
+ * Values are illustrative estimates only — never live approved offers.
+ */
 export const EMI_CATEGORY_CONFIGS: Record<EmiLoanCategory, EmiCategoryConfig> = {
   'Personal Loan': {
     id: 'Personal Loan',
-    minAmount: 25000,
+    minAmount: 50000,
     maxAmount: 1500000,
     stepAmount: 25000,
     defaultAmount: 250000,
-    minRate: 10.5,
-    maxRate: 24,
-    defaultRate: 12.9,
-    tenuresMonths: [6, 12, 24, 36, 48, 60],
-    defaultTenureMonths: 24,
-    rateRangeLabel: '10.5% – 24.0% p.a. (indicative)',
+    minRate: 10.75,
+    maxRate: 18.0,
+    defaultRate: 12.49,
+    tenuresMonths: [12, 24, 36, 48, 60],
+    defaultTenureMonths: 36,
+    rateRangeLabel: '11.49% – 15.99% p.a. (indicative)',
+    processingFeeLabel: 'Up to 1.50% + GST (indicative)',
   },
   'Home Loan': {
     id: 'Home Loan',
@@ -260,38 +271,55 @@ export const EMI_CATEGORY_CONFIGS: Record<EmiLoanCategory, EmiCategoryConfig> = 
     maxAmount: 15000000,
     stepAmount: 100000,
     defaultAmount: 3500000,
-    minRate: 8.2,
-    maxRate: 11.5,
+    minRate: 8.35,
+    maxRate: 10.5,
     defaultRate: 8.75,
-    tenuresMonths: [60, 120, 180, 240, 300, 360],
+    tenuresMonths: [60, 120, 180, 240, 300],
     defaultTenureMonths: 240,
-    rateRangeLabel: '8.2% – 11.5% p.a. (indicative)',
+    rateRangeLabel: '8.50% – 9.65% p.a. (indicative)',
+    processingFeeLabel: '0.25% – 0.50% (max ₹10,000 + GST, indicative)',
   },
   'Vehicle Loan': {
     id: 'Vehicle Loan',
-    minAmount: 100000,
+    minAmount: 150000,
     maxAmount: 4000000,
     stepAmount: 25000,
     defaultAmount: 750000,
-    minRate: 8.5,
-    maxRate: 14.5,
-    defaultRate: 9.4,
+    minRate: 8.7,
+    maxRate: 12.5,
+    defaultRate: 9.25,
     tenuresMonths: [12, 24, 36, 48, 60, 84],
     defaultTenureMonths: 60,
-    rateRangeLabel: '8.5% – 14.5% p.a. (indicative)',
+    rateRangeLabel: '8.90% – 10.75% p.a. (indicative)',
+    processingFeeLabel: '0.50% – 1.00% + GST (indicative)',
+  },
+  'Loan Against Mutual Funds': {
+    id: 'Loan Against Mutual Funds',
+    minAmount: 100000,
+    maxAmount: 2500000,
+    stepAmount: 25000,
+    defaultAmount: 300000,
+    minRate: 9.0,
+    maxRate: 12.0,
+    defaultRate: 9.9,
+    tenuresMonths: [12, 24, 36],
+    defaultTenureMonths: 24,
+    rateRangeLabel: '9.40% – 10.90% p.a. (indicative)',
+    processingFeeLabel: '₹999 flat + GST (indicative)',
   },
   'Education Loan': {
     id: 'Education Loan',
-    minAmount: 100000,
+    minAmount: 200000,
     maxAmount: 6000000,
     stepAmount: 50000,
     defaultAmount: 1200000,
-    minRate: 8.9,
-    maxRate: 13.8,
-    defaultRate: 10.2,
-    tenuresMonths: [12, 36, 60, 84, 120, 180],
+    minRate: 9.0,
+    maxRate: 13.0,
+    defaultRate: 10.15,
+    tenuresMonths: [36, 60, 84, 120, 180],
     defaultTenureMonths: 84,
-    rateRangeLabel: '8.9% – 13.8% p.a. (indicative)',
+    rateRangeLabel: '9.50% – 11.50% p.a. (indicative)',
+    processingFeeLabel: 'Up to 1.00% + GST (indicative)',
   },
 };
 
@@ -462,33 +490,118 @@ export interface RewardSegmentConfig {
   weight: number; // Out of 1000 (supports 0.2% = 2)
 }
 
+export type RewardActivityType =
+  | 'card_bill'
+  | 'utility_bill'
+  | 'loan_emi'
+  | 'partner_merchant'
+  | 'promo_spin'
+  | 'promo_scratch';
+
+export type RewardOutcomeBucket = RewardSegmentConfig;
+
+export interface RewardActivityRule {
+  activityType: RewardActivityType;
+  label: string;
+  minAmountRupees: number;
+  dailyMaxCount: number;
+  buckets: RewardSegmentConfig[];
+}
+
+export const COIN_REWARD_LIMITS = {
+  dailyCap: 120,
+  monthlyCap: 1500,
+} as const;
+
 /**
- * Configurable server-side weighted distribution (sum = 1000):
- * - Better Luck Next Time: 45% (450)
- * - 5 Coins: 20% (200)
- * - 10 Coins: 15% (150)
- * - 20 Coins: 9% (90)
- * - 50 Coins: 6% (60)
- * - 100 Coins: 3% (30)
- * - 250 Coins: 1.8% (18)
- * - 500 Coins: 0.2% (2)
+ * Controlled server-side weighted distribution (sum = 1000):
+ * Reduced average coin payout with explicit 0-coin outcomes and rare higher rewards.
  */
 export const REWARD_PROBABILITY_TABLE: RewardSegmentConfig[] = [
-  { id: 'none', label: 'Better Luck Next Time', coins: 0, weight: 450 },
-  { id: 'c5', label: '5 Coins', coins: 5, weight: 200 },
-  { id: 'c10', label: '10 Coins', coins: 10, weight: 150 },
-  { id: 'c20', label: '20 Coins', coins: 20, weight: 90 },
-  { id: 'c50', label: '50 Coins', coins: 50, weight: 60 },
-  { id: 'c100', label: '100 Coins', coins: 100, weight: 30 },
-  { id: 'c250', label: '250 Coins', coins: 250, weight: 18 },
-  { id: 'c500', label: '500 Coins', coins: 500, weight: 2 },
+  { id: 'none', label: 'Better Luck Next Time', coins: 0, weight: 520 },
+  { id: 'c5', label: '5 Coins', coins: 5, weight: 220 },
+  { id: 'c10', label: '10 Coins', coins: 10, weight: 130 },
+  { id: 'c15', label: '15 Coins', coins: 15, weight: 65 },
+  { id: 'c25', label: '25 Coins', coins: 25, weight: 35 },
+  { id: 'c40', label: '40 Coins', coins: 40, weight: 18 },
+  { id: 'c60', label: '60 Coins', coins: 60, weight: 9 },
+  { id: 'c100', label: '100 Coins', coins: 100, weight: 3 },
 ];
+
+export const TRANSACTION_REWARD_RULES: Record<RewardActivityType, RewardActivityRule> = {
+  card_bill: {
+    activityType: 'card_bill',
+    label: 'Credit Card Bill',
+    minAmountRupees: 1000,
+    dailyMaxCount: 3,
+    buckets: [
+      { id: 'cc-0', label: 'No Coins', coins: 0, weight: 300 },
+      { id: 'cc-10', label: '10 Coins', coins: 10, weight: 360 },
+      { id: 'cc-20', label: '20 Coins', coins: 20, weight: 220 },
+      { id: 'cc-35', label: '35 Coins', coins: 35, weight: 90 },
+      { id: 'cc-60', label: '60 Coins', coins: 60, weight: 30 },
+    ],
+  },
+  utility_bill: {
+    activityType: 'utility_bill',
+    label: 'Utility Bill',
+    minAmountRupees: 250,
+    dailyMaxCount: 4,
+    buckets: [
+      { id: 'ut-0', label: 'No Coins', coins: 0, weight: 400 },
+      { id: 'ut-5', label: '5 Coins', coins: 5, weight: 360 },
+      { id: 'ut-10', label: '10 Coins', coins: 10, weight: 170 },
+      { id: 'ut-20', label: '20 Coins', coins: 20, weight: 55 },
+      { id: 'ut-30', label: '30 Coins', coins: 30, weight: 15 },
+    ],
+  },
+  loan_emi: {
+    activityType: 'loan_emi',
+    label: 'Loan EMI',
+    minAmountRupees: 1500,
+    dailyMaxCount: 2,
+    buckets: [
+      { id: 'ln-0', label: 'No Coins', coins: 0, weight: 250 },
+      { id: 'ln-15', label: '15 Coins', coins: 15, weight: 380 },
+      { id: 'ln-25', label: '25 Coins', coins: 25, weight: 250 },
+      { id: 'ln-45', label: '45 Coins', coins: 45, weight: 95 },
+      { id: 'ln-75', label: '75 Coins', coins: 75, weight: 25 },
+    ],
+  },
+  partner_merchant: {
+    activityType: 'partner_merchant',
+    label: 'Partner Merchant UPI',
+    minAmountRupees: 199,
+    dailyMaxCount: 4,
+    buckets: [
+      { id: 'pm-0', label: 'No Coins', coins: 0, weight: 450 },
+      { id: 'pm-4', label: '4 Coins', coins: 4, weight: 320 },
+      { id: 'pm-8', label: '8 Coins', coins: 8, weight: 160 },
+      { id: 'pm-15', label: '15 Coins', coins: 15, weight: 55 },
+      { id: 'pm-25', label: '25 Coins', coins: 25, weight: 15 },
+    ],
+  },
+  promo_spin: {
+    activityType: 'promo_spin',
+    label: 'Daily Spin Wheel',
+    minAmountRupees: 0,
+    dailyMaxCount: 1,
+    buckets: REWARD_PROBABILITY_TABLE,
+  },
+  promo_scratch: {
+    activityType: 'promo_scratch',
+    label: 'Daily Scratch Card',
+    minAmountRupees: 0,
+    dailyMaxCount: 1,
+    buckets: REWARD_PROBABILITY_TABLE,
+  },
+};
 
 export interface ExpandedLoanOfferTemplate {
   id: string;
   title: string;
   lender: string;
-  category: EmiLoanCategory | 'Loan Against Mutual Funds';
+  category: EmiLoanCategory;
   type: 'Personal Credit Line' | 'Loan Against Mutual Funds' | 'Home Loan' | 'Vehicle Loan' | 'Education Loan';
   minAmount: number;
   maxAmount: number;
@@ -508,12 +621,12 @@ export const LOAN_OFFER_TEMPLATES: ExpandedLoanOfferTemplate[] = [
     lender: 'HDFC Partner Desk (Indicative)',
     category: 'Personal Loan',
     type: 'Personal Credit Line',
-    minAmount: 50000,
+    minAmount: EMI_CATEGORY_CONFIGS['Personal Loan'].minAmount,
     maxAmount: 500000,
-    indicativeRate: 11.99,
-    aprRange: '11.99% p.a.',
-    tenureOptions: [6, 12, 24, 36, 48],
-    processingFee: '1.0% indicative (no foreclosure fee)',
+    indicativeRate: EMI_CATEGORY_CONFIGS['Personal Loan'].defaultRate,
+    aprRange: EMI_CATEGORY_CONFIGS['Personal Loan'].rateRangeLabel,
+    tenureOptions: EMI_CATEGORY_CONFIGS['Personal Loan'].tenuresMonths,
+    processingFee: EMI_CATEGORY_CONFIGS['Personal Loan'].processingFeeLabel,
     minScore: 750,
     eligibilitySummary: 'Score 750+ · Salaried or self-employed',
     highlight: 'Flexible withdrawal with monthly EMI',
@@ -524,12 +637,12 @@ export const LOAN_OFFER_TEMPLATES: ExpandedLoanOfferTemplate[] = [
     lender: 'ICICI Partner Desk (Indicative)',
     category: 'Loan Against Mutual Funds',
     type: 'Loan Against Mutual Funds',
-    minAmount: 100000,
+    minAmount: EMI_CATEGORY_CONFIGS['Loan Against Mutual Funds'].minAmount,
     maxAmount: 1000000,
-    indicativeRate: 9.9,
-    aprRange: '9.90% p.a.',
-    tenureOptions: [12, 24, 36],
-    processingFee: '₹999 flat indicative fee',
+    indicativeRate: EMI_CATEGORY_CONFIGS['Loan Against Mutual Funds'].defaultRate,
+    aprRange: EMI_CATEGORY_CONFIGS['Loan Against Mutual Funds'].rateRangeLabel,
+    tenureOptions: EMI_CATEGORY_CONFIGS['Loan Against Mutual Funds'].tenuresMonths,
+    processingFee: EMI_CATEGORY_CONFIGS['Loan Against Mutual Funds'].processingFeeLabel,
     minScore: 700,
     eligibilitySummary: 'Active mutual fund portfolio · Score 700+',
     highlight: 'Keep mutual fund units invested',
@@ -540,12 +653,12 @@ export const LOAN_OFFER_TEMPLATES: ExpandedLoanOfferTemplate[] = [
     lender: 'SBI Home Finance (Indicative)',
     category: 'Home Loan',
     type: 'Home Loan',
-    minAmount: 500000,
+    minAmount: EMI_CATEGORY_CONFIGS['Home Loan'].minAmount,
     maxAmount: 7500000,
-    indicativeRate: 8.75,
-    aprRange: '8.75% p.a.',
-    tenureOptions: [60, 120, 180, 240, 300],
-    processingFee: '0.35% indicative processing fee',
+    indicativeRate: EMI_CATEGORY_CONFIGS['Home Loan'].defaultRate,
+    aprRange: EMI_CATEGORY_CONFIGS['Home Loan'].rateRangeLabel,
+    tenureOptions: EMI_CATEGORY_CONFIGS['Home Loan'].tenuresMonths,
+    processingFee: EMI_CATEGORY_CONFIGS['Home Loan'].processingFeeLabel,
     minScore: 750,
     eligibilitySummary: 'Score 750+ · Existing or new home purchase',
     highlight: 'Long-tenure housing finance estimate',
@@ -556,12 +669,12 @@ export const LOAN_OFFER_TEMPLATES: ExpandedLoanOfferTemplate[] = [
     lender: 'Axis Auto Desk (Indicative)',
     category: 'Vehicle Loan',
     type: 'Vehicle Loan',
-    minAmount: 150000,
+    minAmount: EMI_CATEGORY_CONFIGS['Vehicle Loan'].minAmount,
     maxAmount: 2500000,
-    indicativeRate: 9.4,
-    aprRange: '9.40% p.a.',
-    tenureOptions: [12, 24, 36, 48, 60, 84],
-    processingFee: '0.5% indicative processing fee',
+    indicativeRate: EMI_CATEGORY_CONFIGS['Vehicle Loan'].defaultRate,
+    aprRange: EMI_CATEGORY_CONFIGS['Vehicle Loan'].rateRangeLabel,
+    tenureOptions: EMI_CATEGORY_CONFIGS['Vehicle Loan'].tenuresMonths,
+    processingFee: EMI_CATEGORY_CONFIGS['Vehicle Loan'].processingFeeLabel,
     minScore: 720,
     eligibilitySummary: 'Score 720+ · New four-wheeler purchase',
     highlight: 'Fixed monthly EMI over 1–7 years',
@@ -572,12 +685,12 @@ export const LOAN_OFFER_TEMPLATES: ExpandedLoanOfferTemplate[] = [
     lender: 'IDFC FIRST Desk (Indicative)',
     category: 'Education Loan',
     type: 'Education Loan',
-    minAmount: 200000,
+    minAmount: EMI_CATEGORY_CONFIGS['Education Loan'].minAmount,
     maxAmount: 4000000,
-    indicativeRate: 10.2,
-    aprRange: '10.20% p.a.',
-    tenureOptions: [36, 60, 84, 120, 180],
-    processingFee: '₹1,500 indicative documentation fee',
+    indicativeRate: EMI_CATEGORY_CONFIGS['Education Loan'].defaultRate,
+    aprRange: EMI_CATEGORY_CONFIGS['Education Loan'].rateRangeLabel,
+    tenureOptions: EMI_CATEGORY_CONFIGS['Education Loan'].tenuresMonths,
+    processingFee: EMI_CATEGORY_CONFIGS['Education Loan'].processingFeeLabel,
     minScore: 700,
     eligibilitySummary: 'Admission letter · Co-applicant required',
     highlight: 'Designed for higher education funding',

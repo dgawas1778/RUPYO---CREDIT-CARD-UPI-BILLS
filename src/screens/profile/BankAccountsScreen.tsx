@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import { ArrowLeft, Eye, EyeOff, Landmark, Lock, Plus, Trash2 } from 'lucide-react';
 import { BottomSheet } from '../../components/common/BottomSheet';
 import { PinInput } from '../../components/common/PinInput';
@@ -180,12 +181,18 @@ export const BankAccountsScreen: React.FC = () => {
       )}
 
       <div className="space-y-3">
+        <AnimatePresence initial={false}>
         {state.bankAccounts.map((bank) => {
           const isRevealedHere = revealed?.bankId === bank.id;
           const isVerified = bank.verificationStatus === 'verified';
           return (
-            <div
+            <motion.div
               key={bank.id}
+              layout
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: -6 }}
+              transition={{ duration: 0.22, ease: 'easeOut' }}
               className="p-4 rounded-[16px] bg-[var(--rupyo-surface)] border border-[var(--rupyo-border)] space-y-3.5"
             >
               <div className="flex items-start justify-between gap-2">
@@ -261,9 +268,10 @@ export const BankAccountsScreen: React.FC = () => {
                   </button>
                 )}
               </div>
-            </div>
+            </motion.div>
           );
         })}
+        </AnimatePresence>
       </div>
 
       <p className="text-[11px] text-[var(--rupyo-muted)] leading-relaxed px-1">

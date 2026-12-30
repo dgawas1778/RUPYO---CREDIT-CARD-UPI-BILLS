@@ -2,17 +2,23 @@ import React from 'react';
 import { Award, CreditCard, Home, QrCode, User } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { MainTab } from '../../types';
+import { t } from '../../utils/i18n';
 
-const NAV_ITEMS: Array<{ id: MainTab; label: string; icon: React.ComponentType<{ className?: string; strokeWidth?: number }> }> = [
-  { id: 'home', label: 'Home', icon: Home },
-  { id: 'cards', label: 'Cards', icon: CreditCard },
-  { id: 'pay', label: 'Pay', icon: QrCode },
-  { id: 'rewards', label: 'Rewards', icon: Award },
-  { id: 'profile', label: 'Profile', icon: User },
+const NAV_ITEMS: Array<{
+  id: MainTab;
+  labelKey: string;
+  icon: React.ComponentType<{ className?: string; strokeWidth?: number }>;
+}> = [
+  { id: 'home', labelKey: 'navHome', icon: Home },
+  { id: 'cards', labelKey: 'navCards', icon: CreditCard },
+  { id: 'pay', labelKey: 'navPay', icon: QrCode },
+  { id: 'rewards', labelKey: 'navRewards', icon: Award },
+  { id: 'profile', labelKey: 'navProfile', icon: User },
 ];
 
 export const BottomNav: React.FC = () => {
-  const { activeTab, setActiveTab } = useApp();
+  const { state, activeTab, setActiveTab } = useApp();
+  const lang = state.language;
 
   return (
     <nav
@@ -30,7 +36,7 @@ export const BottomNav: React.FC = () => {
               type="button"
               onClick={() => setActiveTab(item.id)}
               aria-current={isActive ? 'page' : undefined}
-              className="relative min-h-[48px] flex flex-col items-center justify-center gap-1 rounded-xl transition-colors active:scale-[0.96] focus-visible:outline-2 focus-visible:outline-[var(--rupyo-accent)]"
+              className="relative min-h-[48px] flex flex-col items-center justify-center gap-1 rounded-xl transition-colors active:scale-[0.96] focus-visible:outline-2 focus-visible:outline-[var(--rupyo-accent)] px-0.5"
             >
               {isActive && (
                 <span
@@ -45,11 +51,11 @@ export const BottomNav: React.FC = () => {
                 }`}
               />
               <span
-                className={`text-[10.5px] tracking-[0.01em] whitespace-nowrap transition-colors ${
+                className={`text-[10.5px] tracking-[0.01em] whitespace-nowrap truncate max-w-full transition-colors ${
                   isActive ? 'font-semibold text-[var(--rupyo-accent)]' : 'font-medium text-[var(--rupyo-muted)]'
                 }`}
               >
-                {item.label}
+                {t(lang, item.labelKey)}
               </span>
             </button>
           );
