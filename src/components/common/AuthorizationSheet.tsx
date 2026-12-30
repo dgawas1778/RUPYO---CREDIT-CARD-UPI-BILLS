@@ -125,7 +125,7 @@ export const AuthorizationSheet: React.FC<AuthorizationSheetProps> = ({
   const handleBiometric = async () => {
     if (busy) return;
     if (!biometricAllowedByAmount) {
-      setError(`Biometric authorization is available only up to ${formatINR(bioLimit)}. Enter your MPIN.`);
+      setError(`Device biometric approval is available only up to ${formatINR(bioLimit)}. Enter your MPIN.`);
       return;
     }
     setBusy(true);
@@ -301,7 +301,7 @@ export const AuthorizationSheet: React.FC<AuthorizationSheetProps> = ({
 
             {!biometricAllowedByAmount && (
               <p className="text-[11px] text-[var(--rupyo-amber)] px-3 py-2 rounded-xl bg-[var(--rupyo-amber-bg)] border border-[var(--rupyo-amber)]/25">
-                Biometric authorization is available only for payments up to {formatINR(bioLimit)}. Enter your MPIN to continue.
+                Device biometric approval is available only for payments up to {formatINR(bioLimit)}. Enter your MPIN to continue.
               </p>
             )}
 
@@ -323,7 +323,7 @@ export const AuthorizationSheet: React.FC<AuthorizationSheetProps> = ({
                   className="w-full btn-secondary flex items-center justify-center gap-2 disabled:opacity-50"
                 >
                   <Fingerprint className="w-4 h-4 text-[var(--rupyo-accent)]" />
-                  <span>Authorize with Biometrics</span>
+                  <span>Device Biometric Approval</span>
                 </button>
               )}
             </div>

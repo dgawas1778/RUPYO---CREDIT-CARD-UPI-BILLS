@@ -112,39 +112,47 @@ export async function flushServerlessDbSnapshot(): Promise<boolean> {
   if (!IS_SERVERLESS || !isRedisConfigured() || !dbInstance) {
     return true;
   }
-  try {
-    const rawBuf = dbInstance.serialize();
-    const compressedB64 = zlib.gzipSync(rawBuf).toString('base64');
-    const nextVersion = `${Date.now()}-${crypto.randomBytes(6).toString('hex')}`;
-    const casScript = `
-      local cur = redis.call('GET', KEYS[1])
-      if (not cur and ARGV[1] == '') or (cur == ARGV[1]) then
-        redis.call('SET', KEYS[2], ARGV[2])
-        redis.call('SET', KEYS[1], ARGV[3])
-        return 1
-      end
-      return 0
-    `;
-    const written = await redisCommand<number>([
-      'EVAL',
-      casScript,
-      2,
-      REDIS_DB_VERSION_KEY,
-      REDIS_DB_SNAPSHOT_KEY,
-      loadedSnapshotVersion,
-      compressedB64,
-      nextVersion,
-    ]);
-    if (written === 1) {
-      loadedSnapshotVersion = nextVersion;
-      return true;
+  const casScript = `
+    local cur = redis.call('GET', KEYS[1])
+    if (not cur and ARGV[1] == '') or (cur == ARGV[1]) then
+      redis.call('SET', KEYS[2], ARGV[2])
+      redis.call('SET', KEYS[1], ARGV[3])
+      return 1
+    end
+    return 0
+  `;
+  const rawBuf = dbInstance.serialize();
+  const compressedB64 = zlib.gzipSync(rawBuf).toString('base64');
+  const nextVersion = `${Date.now()}-${crypto.randomBytes(6).toString('hex')}`;
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const written = await redisCommand<number>([
+        'EVAL',
+        casScript,
+        2,
+        REDIS_DB_VERSION_KEY,
+        REDIS_DB_SNAPSHOT_KEY,
+        loadedSnapshotVersion,
+        compressedB64,
+        nextVersion,
+      ]);
+      if (written === 1) {
+        loadedSnapshotVersion = nextVersion;
+        return true;
+      }
+      console.warn('[RUPYO DB] Snapshot flush skipped due to concurrent version update; next request will re-hydrate.');
+      return false;
+    } catch (err) {
+      if (attempt === 0) {
+        console.warn('[RUPYO DB] Transient Redis flush failure, retrying once:', err instanceof Error ? err.message : err);
+        continue;
+      }
+      console.warn('[RUPYO DB] Failed to flush snapshot to Redis after retry:', err instanceof Error ? err.message : err);
+      return false;
     }
-    console.warn('[RUPYO DB] Snapshot flush skipped due to concurrent version update; next request will re-hydrate.');
-    return false;
-  } catch (err) {
-    console.warn('[RUPYO DB] Failed to flush snapshot to Redis:', err instanceof Error ? err.message : err);
-    return false;
   }
+  return false;
 }
 
 function initializeSchema(db: Database.Database): void {

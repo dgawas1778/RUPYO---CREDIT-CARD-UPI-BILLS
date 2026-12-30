@@ -221,6 +221,13 @@ function rateLimit(maxRequests: number, windowMs: number) {
     const bucketKey = `${clientIp}:${routeKey}`;
 
     if (!isRedisConfigured()) {
+      if (isServerlessRuntime()) {
+        res.status(503).json({
+          error: 'Security rate-limiting service is not configured for this deployment. Please try again later.',
+          code: 'RATE_LIMIT_UNAVAILABLE',
+        });
+        return;
+      }
       const local = checkMemoryRateLimit(bucketKey, maxRequests, windowMs);
       if (!local.allowed) {
         res.setHeader('Retry-After', String(local.retryAfterSec));
@@ -245,7 +252,17 @@ function rateLimit(maxRequests: number, windowMs: number) {
         next();
       })
       .catch((err) => {
-        console.warn('[RUPYO RL] Redis rate limiter unavailable, using per-instance fallback:', err instanceof Error ? err.message : err);
+        if (isServerlessRuntime()) {
+          console.error('[RUPYO RL] Serverless Redis rate limiter unavailable — failing closed:', err instanceof Error ? err.message : err);
+          if (!res.headersSent) {
+            res.status(503).json({
+              error: 'Security rate-limiting service is temporarily unavailable. Please try again shortly.',
+              code: 'RATE_LIMIT_UNAVAILABLE',
+            });
+          }
+          return;
+        }
+        console.warn('[RUPYO RL] Redis rate limiter unavailable in local mode, using per-instance fallback:', err instanceof Error ? err.message : err);
         const local = checkMemoryRateLimit(bucketKey, maxRequests, windowMs);
         if (!local.allowed) {
           res.setHeader('Retry-After', String(local.retryAfterSec));
@@ -411,9 +428,33 @@ export function createApiApp() {
       if (IS_SERVERLESS && isRedisConfigured() && req.method !== 'GET' && req.method !== 'HEAD') {
         const origJson = res.json.bind(res);
         res.json = ((body?: unknown) => {
-          void flushServerlessDbSnapshot().finally(() => {
-            origJson(body);
-          });
+          flushServerlessDbSnapshot()
+            .then((flushed) => {
+              if (res.headersSent) return;
+              if (!flushed && res.statusCode < 400) {
+                res.status(503);
+                origJson({
+                  error:
+                    'Could not save this change to durable storage due to a concurrent update or temporary outage. Please refresh and retry.',
+                  code: 'PERSISTENCE_CONFLICT',
+                });
+                return;
+              }
+              origJson(body);
+            })
+            .catch(() => {
+              if (res.headersSent) return;
+              if (res.statusCode < 400) {
+                res.status(503);
+                origJson({
+                  error:
+                    'Could not save this change to durable storage due to a temporary outage. Please refresh and retry.',
+                  code: 'PERSISTENCE_CONFLICT',
+                });
+                return;
+              }
+              origJson(body);
+            });
           return res;
         }) as typeof res.json;
       }

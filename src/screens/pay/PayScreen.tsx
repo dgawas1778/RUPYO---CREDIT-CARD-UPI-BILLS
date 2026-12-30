@@ -4,6 +4,7 @@ import {
   ArrowRight,
   BadgePercent,
   Building,
+  Download,
   Loader2,
   RefreshCw,
   Search,
@@ -68,6 +69,12 @@ function getInitials(name: string): string {
   if (parts.length === 0) return 'RP';
   if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
   return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
+function csvSafeCell(value: unknown): string {
+  const str = String(value ?? '');
+  const trimmed = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+  return `"${trimmed.replace(/"/g, '""')}"`;
 }
 
 function maskHandleClient(vpa: string): string {
@@ -206,6 +213,85 @@ export const PayScreen: React.FC = () => {
       return matchesKind && matchesStatus && matchesQuery;
     });
   }, [state.transactions, kindFilter, statusFilter, historyQuery]);
+
+  const spendingSummary = useMemo(() => {
+    const settled = filteredTxns.filter((txn) => txn.status === 'Success');
+    let totalSpent = 0;
+    let totalCredits = 0;
+    const byKind = new Map<string, number>();
+
+    for (const txn of settled) {
+      if (txn.direction === 'credit') {
+        if (txn.kind !== 'Reward') totalCredits += txn.amount;
+        continue;
+      }
+      totalSpent += txn.amount;
+      const key = txn.kind || 'Other';
+      byKind.set(key, (byKind.get(key) || 0) + txn.amount);
+    }
+
+    const breakdown = Array.from(byKind.entries())
+      .map(([kind, amount]) => ({
+        kind,
+        amount,
+        sharePct: totalSpent > 0 ? Math.round((amount / totalSpent) * 100) : 0,
+      }))
+      .sort((a, b) => b.amount - a.amount)
+      .slice(0, 4);
+
+    return {
+      totalSpent,
+      totalCredits,
+      settledCount: settled.length,
+      breakdown,
+    };
+  }, [filteredTxns]);
+
+  const handleExportCsv = () => {
+    if (filteredTxns.length === 0) {
+      showToast('No transactions to export.', 'amber');
+      return;
+    }
+    const headers = [
+      'Reference ID',
+      'Date',
+      'Title',
+      'Subtitle',
+      'Category',
+      'Direction',
+      'Amount (INR)',
+      'Status',
+      'Source',
+      'Cashback (INR)',
+    ];
+    const rows = filteredTxns.map((txn) =>
+      [
+        txn.referenceId,
+        txn.timestamp,
+        txn.title,
+        txn.subtitle,
+        txn.kind,
+        txn.direction,
+        txn.amount,
+        txn.status,
+        txn.paymentSource,
+        txn.cashbackEarned ?? 0,
+      ]
+        .map(csvSafeCell)
+        .join(',')
+    );
+    const csvContent = [headers.map(csvSafeCell).join(','), ...rows].join('\r\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `rupyo-statement-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    showToast(`Exported ${filteredTxns.length} transactions to CSV.`, 'emerald');
+  };
 
   const amountValidation = useMemo(
     () => (amount.trim() ? validateUpiAmountInput(amount) : { valid: false as const, error: undefined }),
@@ -809,6 +895,57 @@ export const PayScreen: React.FC = () => {
                 ))}
               </div>
             </div>
+          )}
+
+          {filteredTxns.length > 0 && (
+            <NeoCard className="p-4 space-y-3">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <p className="text-[11px] uppercase tracking-[0.08em] text-[var(--rupyo-muted)]">
+                    Spending Summary
+                  </p>
+                  <p className="text-lg font-semibold font-mono-tabular text-[var(--rupyo-text)] mt-0.5">
+                    {formatINR(spendingSummary.totalSpent)}
+                  </p>
+                </div>
+                <div className="text-right space-y-0.5">
+                  <button
+                    type="button"
+                    onClick={handleExportCsv}
+                    className="inline-flex items-center gap-1.5 min-h-[34px] px-3 rounded-lg bg-[var(--rupyo-inset)] border border-[var(--rupyo-border)] hover:border-[var(--rupyo-accent)]/50 text-[11px] font-medium text-[var(--rupyo-accent)] transition-colors"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Export CSV</span>
+                  </button>
+                  {spendingSummary.totalCredits > 0 && (
+                    <p className="text-[11px] font-mono-tabular text-[var(--rupyo-success)]">
+                      +{formatINR(spendingSummary.totalCredits)} credited
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {spendingSummary.breakdown.length > 0 && (
+                <div className="space-y-2 pt-2 border-t border-[var(--rupyo-border)]">
+                  {spendingSummary.breakdown.map((item) => (
+                    <div key={item.kind} className="space-y-1">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="text-[var(--rupyo-text-secondary)]">{item.kind}</span>
+                        <span className="font-mono-tabular text-[var(--rupyo-text)]">
+                          {formatINR(item.amount)} · {item.sharePct}%
+                        </span>
+                      </div>
+                      <div className="h-1.5 w-full rounded-full bg-[var(--rupyo-inset)] overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-[var(--rupyo-accent)] transition-all duration-300"
+                          style={{ width: `${Math.max(4, Math.min(100, item.sharePct))}%` }}
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </NeoCard>
           )}
 
           {filteredTxns.length === 0 ? (
